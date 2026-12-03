@@ -189,6 +189,7 @@ if (!NODE_MODE) {
       return new Response(page.body, { status: page.status, statusText: page.statusText, headers: page.headers });
     }
 
+    if (pathname.includes('__stellite-')) return from(url.href);
     if (pathname.startsWith(WEBCLIENT)) {
       const name = pathname.slice(WEBCLIENT.length);
       if (CJK_FONT.test(name) && !WANTS_CJK) return text(404, 'Left out for this language', { 'Cache-Control': 'no-store' });
