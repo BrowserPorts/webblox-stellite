@@ -62,7 +62,11 @@
         window.__webbloxWebViewUrl = function (url) { return url; };
         return;
       }
-      var tell = function (message) { window.parent.postMessage(message, location.origin); };
+      var hostPort = null;
+      var tell = function (message) {
+        if (hostPort) hostPort.postMessage(message);
+        else window.parent.postMessage(message, location.origin);
+      };
       var isPage = function (url) { return /^https?:\/\//i.test(url || ''); };
       var show = function (url) {
         var title = document.getElementById('rbx-webview-title');
@@ -96,6 +100,10 @@
       };
       addEventListener('message', function (event) {
         if (event.source !== window.parent || event.origin !== location.origin || !event.data) return;
+        if (event.data.type === 'roblox-host-port' && event.ports && event.ports[0]) {
+          hostPort = event.ports[0];
+          return;
+        }
         if (event.data.type === 'roblox-webview-close') {
           var close = document.getElementById('rbx-webview-close');
           if (close) close.click();
