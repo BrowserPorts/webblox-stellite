@@ -68,27 +68,47 @@ async function waitFor(fn, seconds, interval = 250) {
   return null;
 }
 
-function cdp(wsUrl) {
+function cdp(wsUrl, { callTimeoutMs = 15000 } = {}) {
   const ws = new WebSocket(wsUrl);
   let id = 0;
+  let closed = false;
   const pending = new Map();
   const listeners = new Map();
+  const failAll = reason => {
+    closed = true;
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+    pending.clear();
+  };
   ws.addEventListener('message', event => {
     const msg = JSON.parse(event.data);
     if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id)(msg);
+      const entry = pending.get(msg.id);
       pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      entry.resolve(msg);
       return;
     }
     for (const listener of listeners.get(msg.method) || []) listener(msg.params || {});
   });
+  ws.addEventListener('close', () => failAll('CDP WebSocket closed'));
+  ws.addEventListener('error', () => failAll('CDP WebSocket error'));
   const opened = new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true });
     ws.addEventListener('error', reject, { once: true });
   });
-  const send = (method, params = {}) => new Promise(resolve => {
+  const send = (method, params = {}, timeoutMs = callTimeoutMs) => new Promise((resolve, reject) => {
+    if (closed) {
+      reject(new Error(`CDP socket closed before ${method}`));
+      return;
+    }
     const n = ++id;
-    pending.set(n, resolve);
+    const timer = setTimeout(() => {
+      if (pending.delete(n)) reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    pending.set(n, { resolve, reject, timer });
     ws.send(JSON.stringify({ id: n, method, params }));
   });
   const evaluate = async expression => {
@@ -99,7 +119,7 @@ function cdp(wsUrl) {
     if (!listeners.has(method)) listeners.set(method, []);
     listeners.get(method).push(listener);
   };
-  return { opened, send, evaluate, on, close: () => ws.close() };
+  return { opened, send, evaluate, on, close: () => { failAll('CDP closed by caller'); ws.close(); } };
 }
 
 function startServer(base, { port, env = {} }) {

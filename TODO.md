@@ -48,7 +48,7 @@ issues below are the remaining gap against native.
 
 ---
 
-## Open — engine build `version-db62701aba0b4bcd`
+## Open — engine build `version-1731910c86384bae`
 
 ### Persist the launcher's app storage
 Theme choices and other launcher settings reset on every reload. AppStorageService writes

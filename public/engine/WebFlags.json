@@ -17,6 +17,9 @@
         "DFFlagRenderShadowMapInvertChartProcessingOrder": "True",
         "FFlagRenderFixCullHandleTransfer": "True",
         "FFlagShadowFValuesEnabled": "True",
-        "FFlagTerrainShadowSkirtMainCamera": "True"
+        "FFlagTerrainShadowSkirtMainCamera": "True",
+        "FFlagNetworkPerfTestClientAnalysis6": "False",
+        "FFlagWasmPreferWebGPU": "False",
+        "FFlagWebClientRenderQueryParams": "False"
     }
 }

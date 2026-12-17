@@ -69,6 +69,7 @@ function checkNode() {
 }
 
 function lowerPriority() {
+  if (process.env.WEBBLOX_LOW_PRIORITY !== '1') return;
   try {
     os.setPriority(0, LOW_PRIORITY);
   } catch {}

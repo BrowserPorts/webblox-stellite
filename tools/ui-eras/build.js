@@ -147,7 +147,8 @@ function compile(source) {
   const file = path.join(scratch, 'era.luau');
   fs.writeFileSync(file, source);
   try {
-    return execFileSync('luau-compile', ['--binary', '-O1', '-g1', `--fflags=${COMPILE_FLAGS.join(',')}`, file], { maxBuffer: 2 ** 31 });
+    const args = ['--binary', '-O1', '-g1', ...(COMPILE_FLAGS.length ? [`--fflags=${COMPILE_FLAGS.join(',')}`] : []), file];
+    return execFileSync('luau-compile', args, { maxBuffer: 2 ** 31 });
   } catch (err) {
     throw new Error(String(err.stderr || err.message).slice(0, 2000));
   } finally {

@@ -33,7 +33,7 @@ function indexPage(version, address) {
   return `heap[${address} >> 2] = scheme.matches ? 2 : 1;\nvar version = '${version}';\n`;
 }
 
-function fixture({ outcome = 'ready' } = {}) {
+function fixture({ outcome = 'ready', skipShaders = false, complete = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'webblox-apply-'));
   const oldWasm = Buffer.from('old engine');
   const newWasm = Buffer.from('new engine');
@@ -41,17 +41,23 @@ function fixture({ outcome = 'ready' } = {}) {
   write(root, 'public/engine/only-old.txt', 'old');
   write(root, 'public/gen/routes.json', '{"old":1}');
   write(root, 'public/index.html', indexPage(OLD, OLD_ADDRESS));
+  write(root, 'public/player.html', indexPage(OLD, OLD_ADDRESS));
   write(root, 'server/config.js', `const ENGINE_VERSION = process.env.WEBBLOX_ENGINE_VERSION || '${OLD}';\n`);
   write(root, 'TODO.md', `## Open, engine build \`${OLD}\`\n`);
   for (const [name, data] of Object.entries(plansFor(OLD, OLD_ADDRESS, oldWasm))) write(root, `tools/backport/${name}`, data);
+  write(root, 'tools/lua/GraphicsSettings.bytecode', 'old-v9-bytecode');
   const stage = `.cache/engine-update/${NEW}`;
   write(root, `${stage}/public/engine/WebClient.wasm`, newWasm);
   write(root, `${stage}/public/engine/only-new.txt`, 'new');
   write(root, `${stage}/public/gen/routes.json`, '{"new":1}');
+  write(root, `${stage}/public/gen/wgsl-index.json`, '{}');
+  write(root, `${stage}/public/gen/wgsl.txt`, '');
+  write(root, `${stage}/public/gen/WebClient.fsindex.txt`, 'rbxfsindex 1\n0\tWebClient.wasm\t10\n');
   write(root, `${stage}/public/index.html`, indexPage(NEW, NEW_ADDRESS));
+  write(root, `${stage}/public/player.html`, indexPage(NEW, NEW_ADDRESS));
   for (const [name, data] of Object.entries(plansFor(NEW, NEW_ADDRESS, newWasm))) write(root, `${stage}/plans/${name}`, data);
   write(root, `${stage}/plans/pristine.delta`, 'delta');
-  write(root, `${stage}/report.json`, JSON.stringify({ outcome, to: { version: NEW } }));
+  write(root, `${stage}/report.json`, JSON.stringify({ outcome, skipShaders, complete, to: { version: NEW } }));
   write(root, `${stage}/report.md`, '# report');
   return root;
 }
@@ -84,6 +90,7 @@ test('apply swaps the engine and every version reference', () => {
     assert.equal(fs.existsSync(path.join(root, 'public/engine/only-new.txt')), true);
     assert.equal(fs.readFileSync(path.join(root, 'public/gen/routes.json'), 'utf8'), '{"new":1}');
     assert.equal(fs.readFileSync(path.join(root, 'public/index.html'), 'utf8'), indexPage(NEW, NEW_ADDRESS));
+    assert.equal(fs.readFileSync(path.join(root, 'public/player.html'), 'utf8'), indexPage(NEW, NEW_ADDRESS));
     assert.match(fs.readFileSync(path.join(root, 'server/config.js'), 'utf8'), new RegExp(NEW));
     assert.match(fs.readFileSync(path.join(root, 'TODO.md'), 'utf8'), new RegExp(NEW));
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'tools/backport/profile.json'), 'utf8')).version, NEW);
@@ -123,7 +130,7 @@ test('a failure part way through restores everything', () => {
 });
 
 test('a failed stage is refused', () => {
-  const root = fixture({ outcome: 'failed' });
+  const root = fixture({ outcome: 'failed', complete: false });
   const before = snapshot(root);
   try {
     assert.throws(() => apply(NEW, { root }), /failed its checks/);
@@ -171,6 +178,39 @@ test('a config file it cannot update stops the install', () => {
     assert.throws(() => apply(NEW, { root }), /expected one match/);
     assertSame(edited, root);
     cleanup(edited);
+  } finally {
+    cleanup(root, before);
+  }
+});
+
+test('a skip-shaders stage is refused even with --allow-partial', () => {
+  const root = fixture({ outcome: 'partial', skipShaders: true, complete: false });
+  try {
+    assert.throws(() => apply(NEW, { root, allowPartial: true }), /skipped shader\/gen generation/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('a stage missing generated artifacts in public/gen is refused', () => {
+  const root = fixture();
+  try {
+    fs.rmSync(path.join(root, `.cache/engine-update/${NEW}/public/gen/wgsl.txt`));
+    assert.throws(() => apply(NEW, { root }), /missing wgsl\.txt/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test('rollback restores modified tools/lua/*.bytecode files', () => {
+  const root = fixture();
+  const before = snapshot(root);
+  try {
+    apply(NEW, { root });
+    write(root, 'tools/lua/GraphicsSettings.bytecode', 'new-v14-bytecode');
+    rollback({ root });
+    assertSame(before, root);
+    assert.equal(fs.readFileSync(path.join(root, 'tools/lua/GraphicsSettings.bytecode'), 'utf8'), 'old-v9-bytecode');
   } finally {
     cleanup(root, before);
   }

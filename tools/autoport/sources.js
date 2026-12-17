@@ -3,12 +3,14 @@
 const fs = require('fs');
 const path = require('path');
 const { readZipEntry } = require('../zip');
+const { FSINDEX_NAME, METADATA_NAME, findManifest, readManifest, isFsIndexBuffer } = require('../fsindex');
 const { recover, sha } = require('./delta');
 
 const ROOT = path.join(__dirname, '..', '..');
 const BUILDS = path.join(ROOT, '.cache', 'engine-builds');
 const SETTINGS = 'https://clientsettingscdn.roblox.com/v2/client-version';
-const CORE_FILES = ['/WasmPlayer.js', '/WebClient.js', '/WebClient.wasm', '/WebClient.metadata.json', '/audio-processor-fast.js', '/shaders/shaders_glsles3_web.pack'];
+const MANIFEST_FILES = [`/${FSINDEX_NAME}`, `/${METADATA_NAME}`];
+const CORE_FILES = ['/WasmPlayer.js', '/WebClient.js', '/WebClient.wasm', '/audio-processor-fast.js', '/shaders/shaders_glsles3_web.pack'];
 const CONCURRENCY = 16;
 const ATTEMPTS = 4;
 const RETRY_DELAY_MS = 800;
@@ -59,10 +61,23 @@ function localPath(dir, file) {
 }
 
 async function fetchBundle(version, dir, log) {
-  const metadataFile = localPath(dir, '/WebClient.metadata.json');
-  if (!fs.existsSync(metadataFile)) writeAtomic(metadataFile, await download(`${bundleUrl(version)}/WebClient.metadata.json`));
-  const listed = JSON.parse(fs.readFileSync(metadataFile, 'utf8')).map(entry => entry.path);
-  const list = [...new Set([...listed, ...CORE_FILES])].sort();
+  let manifest = findManifest(dir);
+  if (!manifest) {
+    try {
+      const target = localPath(dir, `/${FSINDEX_NAME}`);
+      const data = await download(`${bundleUrl(version)}/${FSINDEX_NAME}`);
+      if (!isFsIndexBuffer(data)) throw new Error(`${FSINDEX_NAME} has unexpected header`);
+      writeAtomic(target, data);
+      manifest = { kind: 'fsindex', name: FSINDEX_NAME, full: target };
+    } catch (error) {
+      if (error.status !== 403 && error.status !== 404) throw error;
+      const target = localPath(dir, `/${METADATA_NAME}`);
+      writeAtomic(target, await download(`${bundleUrl(version)}/${METADATA_NAME}`));
+      manifest = { kind: 'metadata', name: METADATA_NAME, full: target };
+    }
+  }
+  const listed = readManifest(manifest.full).list.map(entry => entry.path);
+  const list = [...new Set([...listed, ...CORE_FILES, `/${manifest.name}`])].sort();
   const queue = list.filter(file => !fs.existsSync(localPath(dir, file)));
   if (!queue.length) return { files: list.length, failed: [] };
   log(`Downloading ${queue.length} of ${list.length} files of ${version}`);
@@ -80,7 +95,8 @@ async function fetchBundle(version, dir, log) {
     }
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  const missingCore = failed.filter(entry => CORE_FILES.includes(entry.file));
+  const required = [...CORE_FILES, `/${manifest.name}`];
+  const missingCore = failed.filter(entry => required.includes(entry.file));
   if (missingCore.length) throw new Error(`could not download ${missingCore[0].file}: ${missingCore[0].reason}`);
   return { files: list.length, failed };
 }
@@ -187,4 +203,4 @@ async function currentWindows(profile, engineDir, log) {
   throw new Error(`the models in public/engine do not come from Windows ${candidates.join(' or ')}`);
 }
 
-module.exports = { latest, ensureBundle, ensureOldWasm, windowsModels, currentWindows, release, download, writeAtomic, MODELS, BUILDS, CORE_FILES };
+module.exports = { latest, ensureBundle, ensureOldWasm, windowsModels, currentWindows, release, download, writeAtomic, MODELS, BUILDS, CORE_FILES, MANIFEST_FILES };

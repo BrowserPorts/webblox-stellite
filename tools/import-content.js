@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { BASE, ENGINE_DIR, GEN_DIR, ENGINE_VERSION } = require('../server/config');
 const { zipEntries } = require('./zip');
+const { findManifest, readManifest } = require('./fsindex');
 
 const args = process.argv.slice(2);
 const APPLY = args.includes('--apply');
@@ -25,7 +26,6 @@ const MANIFEST_URL = version => `https://setup.rbxcdn.com/${version}-rbxPkgManif
 const PACKAGE_URL = (version, name) => `https://setup.rbxcdn.com/${version}-${name}`;
 const CACHE = path.join(BASE, '.cache', 'content-packages');
 const REPORT = path.join(GEN_DIR, 'content-import.json');
-const METADATA = path.join(GEN_DIR, 'WebClient.metadata.json');
 const MISSING_SHOWN = 40;
 
 // Where each Windows package unpacks inside the player's folder, which is the layout the engine bundle keeps
@@ -59,7 +59,7 @@ async function download(url) {
 }
 
 // The manifest is a version line, then four lines for each package: name, MD5, packed size, unpacked size
-function readManifest(text) {
+function parsePackageManifest(text) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const packages = new Map();
   for (let i = 1; i + 3 < lines.length; i += 4) packages.set(lines[i], { md5: lines[i + 1], packed: Number(lines[i + 2]) });
@@ -100,7 +100,7 @@ async function main() {
   }
   if (!/^version-[0-9a-f]{16}$/.test(version || '')) throw new Error('that is not a Windows build name, which looks like version-0123456789abcdef');
 
-  const manifest = readManifest((await download(MANIFEST_URL(version))).toString('utf8'));
+  const manifest = parsePackageManifest((await download(MANIFEST_URL(version))).toString('utf8'));
   const unknown = [...manifest.keys()].filter(name => /^(extra)?content-/.test(name) && !PACKAGES[name] && !LEFT_OUT.includes(name));
   if (unknown.length) log(`packages this tool does not know, left alone: ${unknown.join(', ')}`);
 
@@ -139,7 +139,9 @@ async function main() {
   // What the engine's own file table names and the bundle still does not hold after the import
   let missing = [];
   try {
-    const table = JSON.parse(fs.readFileSync(METADATA, 'utf8'));
+    const found = findManifest(GEN_DIR) || findManifest(ENGINE_DIR);
+    if (!found) throw new Error('no manifest found');
+    const table = readManifest(found.full).list;
     missing = table.map(entry => String(entry.path || '').replace(/^\//, '')).filter(rel => rel && !have.has(rel.toLowerCase()));
   } catch (err) {
     log(`could not read the engine's file table: ${err.message}`);

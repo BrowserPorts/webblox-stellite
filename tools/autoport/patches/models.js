@@ -7,6 +7,7 @@ const { readModuleScripts } = require('../luau/rbxm');
 const { alignTokens } = require('../match/align');
 const { hashString } = require('../match/features');
 const { decodePng } = require('../../png');
+const { MAX_SUPPORTED_VERSION } = require('../../luau-bytecode');
 
 const WORDMARK_IMAGE = 'icons/logo/letterform';
 const IMAGE_TABLE = 'GetImageSetData';
@@ -42,6 +43,8 @@ const K_D_OPS = new Set([5, 12, 54]);
 function normalize(module, proto) {
   return L.instructions(module, proto).map(instruction => {
     const { op, a, b, c, d, aux } = instruction;
+    if (op === 87) return `${L.OP.CALL}:${a}:${b}:${c}`;
+    if (op === 79 || op === 80) return `${op}:${a}:${aux >>> 31}:${constantKey(proto, aux & 0xffffff)}`;
     if (K_AUX_OPS.has(op)) return `${op}:${a}:${b}:${constantKey(proto, aux)}`;
     if (K_D_OPS.has(op)) return `${op}:${a}:${constantKey(proto, d)}`;
     if (aux !== null) return `${op}:${a}:${b}:${c}:${aux}`;
@@ -190,20 +193,64 @@ function portEdit(oldSet, newSet, edit) {
     const instruction = oldList.find(item => item.pc === word - 1 && item.aux !== null);
     return instruction && map.has(instruction.pc) ? map.get(instruction.pc) + 1 : -1;
   };
-  const newFirst = mapWord(firstWord);
-  if (newFirst < 0) return { status: 'failed', reason: 'the edited instructions are gone from the new function' };
-  for (let word = 0; word < words; word++) {
-    if (mapWord(firstWord + word) !== newFirst + word) return { status: 'failed', reason: 'the edited instructions are no longer next to each other' };
+  const newByPc = new Map(newList.map(item => [item.pc, item]));
+  const oldByPc = new Map(oldList.map(item => [item.pc, item]));
+  const items = [];
+  for (let word = 0; word < words;) {
+    const oldPc = firstWord + word;
+    const oldIns = oldByPc.get(oldPc);
+    const oldSpan = oldIns && oldIns.aux !== null ? 2 : 1;
+    let changed = false;
+    for (let sub = 0; sub < oldSpan; sub++) {
+      const off = (word + sub) * WORD;
+      if (from.readUInt32LE(off) !== to.readUInt32LE(off)) changed = true;
+    }
+    const mapped = mapWord(oldPc);
+    const newIns = mapped >= 0 ? newByPc.get(mapped) : null;
+    const newSpan = newIns && newIns.aux !== null ? 2 : 1;
+    items.push({ oldWord: word, oldPc, oldSpan, newPc: mapped, newSpan, changed });
+    word += oldSpan;
   }
+  const changedIdx = items.map((item, idx) => (item.changed ? idx : -1)).filter(idx => idx >= 0);
+  let startIdx = 0;
+  let endIdx = items.length;
+  const contiguous = (lo, hi) => {
+    if (items[lo].newPc < 0) return false;
+    let expected = items[lo].newPc;
+    for (let i = lo; i < hi; i++) {
+      if (items[i].newPc !== expected) return false;
+      expected += items[i].newSpan;
+    }
+    return true;
+  };
+  if (!contiguous(startIdx, endIdx)) {
+    if (!changedIdx.length) return { status: 'failed', reason: 'the edited instructions are no longer next to each other' };
+    const minC = changedIdx[0];
+    const maxC = changedIdx[changedIdx.length - 1];
+    if (!contiguous(minC, maxC + 1)) {
+      if (items[minC].newPc < 0) return { status: 'failed', reason: 'the edited instructions are gone from the new function' };
+      return { status: 'failed', reason: 'the edited instructions are no longer next to each other' };
+    }
+    startIdx = minC;
+    endIdx = maxC + 1;
+    while (startIdx > 0 && contiguous(startIdx - 1, endIdx)) startIdx--;
+    while (endIdx < items.length && contiguous(startIdx, endIdx + 1)) endIdx++;
+  }
+  const wordPairs = items.slice(startIdx, endIdx);
+  const newFirst = wordPairs[0].newPc;
+  const newWords = wordPairs.reduce((sum, item) => sum + item.newSpan, 0);
   const newStart = match.proto.codeOffset + newFirst * WORD;
-  const newFrom = Buffer.from(match.entry.source.subarray(newStart, newStart + from.length));
+  const newFrom = Buffer.from(match.entry.source.subarray(newStart, newStart + newWords * WORD));
   const newTo = Buffer.from(newFrom);
-  for (let word = 0; word < words; word++) {
-    const offset = word * WORD;
-    if (from.readUInt32LE(offset) === to.readUInt32LE(offset)) continue;
-    const translated = translateWord(to.subarray(offset, offset + WORD), oldProto, match.proto, firstWord + word, newFirst + word, mapWord);
-    if (!translated) return { status: 'failed', reason: `can't translate the replacement at word ${word}` };
-    translated.copy(newTo, offset);
+  for (const { oldWord, oldPc, oldSpan, newPc, newSpan } of wordPairs) {
+    for (let sub = 0; sub < oldSpan; sub++) {
+      const oldOff = (oldWord + sub) * WORD;
+      if (from.readUInt32LE(oldOff) === to.readUInt32LE(oldOff)) continue;
+      if (oldSpan !== newSpan) return { status: 'failed', reason: `changed instruction at word ${oldWord} changed width (${oldSpan} -> ${newSpan})` };
+      const translated = translateWord(to.subarray(oldOff, oldOff + WORD), oldProto, match.proto, oldPc + sub, newPc + sub, mapWord);
+      if (!translated) return { status: 'failed', reason: `can't translate the replacement at word ${oldWord + sub}` };
+      translated.copy(newTo, (newPc - newFirst + sub) * WORD);
+    }
   }
   const uses = newSet.count(newFrom);
   if (uses !== 1) return { status: 'failed', reason: `the edit matched ${uses} places in the new model` };
@@ -317,7 +364,7 @@ function portModels({ oldModels, newModels, profile, bundles }) {
   if (scripts && scripts.sources.length) {
     const bytecodeVersion = scripts.sources[0][L.PREFIX.length];
     next.bytecodeVersion = bytecodeVersion;
-    if (bytecodeVersion !== profile.bytecodeVersion) results.push({ id: 'bytecode-version', title: 'Luau bytecode version', required: false, status: 'failed', reason: `the models use bytecode version ${bytecodeVersion}, and tools/luau-bytecode.js targets ${profile.bytecodeVersion}` });
+    if (bytecodeVersion > MAX_SUPPORTED_VERSION) results.push({ id: 'bytecode-version', title: 'Luau bytecode version', required: false, status: 'failed', reason: `the models use bytecode version ${bytecodeVersion}, and tools/luau-bytecode.js supports up to ${MAX_SUPPORTED_VERSION}` });
   }
   return { next, results };
 }

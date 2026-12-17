@@ -7,10 +7,11 @@ const { spawn } = require('child_process');
 const Sources = require('./sources');
 const Contracts = require('./contracts');
 const { writeRecovery, sha } = require('./delta');
-const { portWasm } = require('./patches/engine-wasm');
+const { portWasm, loadOverrides } = require('./patches/engine-wasm');
 const { portModels } = require('./patches/models');
 const { portList } = require('./patches/js-text');
 const { deepDifferences, compareTrees, modelsEquivalent, wgslEquivalent, metadataEquivalent } = require('./verify');
+const { FSINDEX_NAME, METADATA_NAME, findManifest, readManifest } = require('../fsindex');
 const { renderReport } = require('./report');
 const FlagTable = require('../flagguard/table');
 const FlagChannels = require('../flagguard/channels');
@@ -37,6 +38,7 @@ function stagePaths(root) {
     engine: path.join(publicDir, 'engine'),
     gen: path.join(publicDir, 'gen'),
     index: path.join(publicDir, 'index.html'),
+    player: path.join(publicDir, 'player.html'),
     plans: path.join(root, 'plans'),
     logs: path.join(root, 'logs'),
     reportJson: path.join(root, 'report.json'),
@@ -73,8 +75,10 @@ function cloneFile(from, to) {
 }
 
 function ownedFiles(engineDir) {
-  const listed = JSON.parse(fs.readFileSync(path.join(engineDir, 'WebClient.metadata.json'), 'utf8')).map(entry => entry.path);
-  const fromRoblox = new Set([...listed, ...Sources.CORE_FILES].map(file => file.replace(/^\//, '')));
+  const manifest = findManifest(engineDir);
+  if (!manifest) throw new Error(`no WebClient manifest found in ${engineDir}`);
+  const listed = readManifest(manifest.full).list.map(entry => entry.path);
+  const fromRoblox = new Set([...listed, ...Sources.CORE_FILES, ...Sources.MANIFEST_FILES].map(file => file.replace(/^\//, '')));
   return walkFiles(engineDir).filter(rel => !fromRoblox.has(rel));
 }
 
@@ -110,9 +114,12 @@ function replaceOnce(text, pattern, replacement, label) {
   return text.replace(pattern, replacement);
 }
 
-function indexHtmlFor(text, version, themeAddress) {
-  const versioned = replaceOnce(text, /var version = 'version-[0-9a-z-]+';/, `var version = '${version}';`, 'the engine version in public/index.html');
-  return replaceOnce(versioned, /heap\[\d+ >> 2\] = scheme\.matches \? 2 : 1;/, `heap[${themeAddress} >> 2] = scheme.matches ? 2 : 1;`, 'the theme address in public/index.html');
+function indexHtmlFor(text, version, themeAddress, label = 'public/index.html') {
+  const versioned = replaceOnce(text, /var version = 'version-[0-9a-z-]+';/, `var version = '${version}';`, `the engine version in ${label}`);
+  const themeLine = Number.isInteger(themeAddress) && themeAddress > 0
+    ? `heap[${themeAddress} >> 2] = scheme.matches ? 2 : 1;`
+    : 'if (0) heap[0 >> 2] = scheme.matches ? 2 : 1;';
+  return replaceOnce(versioned, /(?:if \(0\) )?heap\[\d+ >> 2\] = scheme\.matches \? 2 : 1;/, themeLine, `the theme address in ${label}`);
 }
 
 function runTool(args, { logFile, verbose, cwd = ROOT, env = process.env }) {
@@ -220,7 +227,7 @@ class Pipeline {
       if (result.count !== oldList[index][2]) warnings.push(`the text appears ${result.count} times, and it used to appear ${oldList[index][2]} times`);
       if (result.status === 'merged') warnings.push(`Roblox edited this code, and the tool carried the edit into the patch: ${result.edits.map(edit => `\`${edit.removed}\` became \`${edit.added}\``).join('; ')}`);
       this.unit({ id: `${group}-${index}`, group, title: label, required, status: result.status === 'unchanged' ? 'unchanged' : 'ported', warnings, renames: result.renames });
-      next.push([result.from, result.to, result.count]);
+      next.push(oldList[index][3] === true ? [result.from, result.to, result.count, true] : [result.from, result.to, result.count]);
     });
     return next;
   }
@@ -305,11 +312,20 @@ class Pipeline {
       this.warn(`The flag tables could not be built (${error.message}), so the WebBlox overrides were not checked against the new build.`);
       return { flags: required, renamed: [], lost: [], unchecked: Object.keys(required), live, pin, engineKeys: [] };
     }
-    for (const problem of FlagTable.checkTable({ ...newTable, lua: {}, mentions: [] })) this.warn(`Flag table: ${problem}`);
+    const tableProblems = FlagTable.checkTable({ ...newTable, lua: {}, mentions: [] });
+    for (const problem of tableProblems) this.warn(`Flag table: ${problem}`);
+    if (tableProblems.length) {
+      this.warn('The new build flag table failed its health checks, so WebBlox overrides were kept unchanged rather than reclassified as lost.');
+      return { flags: required, renamed: [], lost: [], unchecked: Object.keys(required), live, pin, engineKeys: [] };
+    }
     const port = portOverrides(required, oldTable, newTable);
     for (const { from, to } of port.renamed) this.warn(`Roblox renamed the WebBlox override ${from} to ${to} in the new build, so the stage uses ${to}.`);
     this.log(`Flags: ${Object.keys(newTable.keys).length} engine flags in the new build, ${port.renamed.length} overrides renamed, ${port.lost.length} lost`);
-    return { ...port, live, pin, engineKeys: Object.keys(required).filter(key => oldTable.keys[key]) };
+    const engineKeys = [...new Set([
+      ...Object.keys(required).filter(key => oldTable.keys[key] || newTable.keys[key]),
+      ...port.renamed.map(item => item.to),
+    ])];
+    return { ...port, live, pin, engineKeys };
   }
 
   stagePin(stage, version, flags) {
@@ -335,7 +351,7 @@ class Pipeline {
     const final = fs.readFileSync(finalFile);
     Contracts.record(results, 'wasm-hash', sha(final) === next.threads.patchedSha256, 'the patched engine matches the hash the planner recorded', 'error');
     Contracts.checkWasm(results, oldWasm, newWasm, final);
-    Contracts.checkFlags(results, plans.profile.requiredFlags, { wasm: oldWasm, models: this.oldModels }, { wasm: newWasm, models: this.newModels }, this.flagPort);
+    Contracts.checkFlags(results, next.profile.requiredFlags, { wasm: oldWasm, models: this.oldModels }, { wasm: newWasm, models: this.newModels }, this.flagPort);
     Contracts.checkToolchain(results, finalFile);
     Contracts.checkJavaScript(results, path.join(stage.engine, 'WebClient.js'));
     Contracts.checkJavaScript(results, path.join(stage.engine, 'WasmPlayer.js'));
@@ -369,7 +385,7 @@ class Pipeline {
       const genTree = compareTrees(liveGen, stage.gen);
       genTree.differs = genTree.differs.filter(file => {
         if (file === 'wgsl.txt' || file === 'wgsl-index.json') return !wgslEquivalent(liveGen, stage.gen);
-        if (file === 'WebClient.metadata.json') return !metadataEquivalent(path.join(liveGen, file), path.join(stage.gen, file), explained);
+        if (file === METADATA_NAME || file === FSINDEX_NAME) return !metadataEquivalent(path.join(liveGen, file), path.join(stage.gen, file), explained);
         return true;
       });
       trees.push(['gen', genTree]);
@@ -407,6 +423,8 @@ class Pipeline {
     }
 
     const stage = stagePaths(path.join(this.updatesDir, target.version));
+    fs.rmSync(stage.reportJson, { force: true });
+    fs.rmSync(stage.reportMarkdown, { force: true });
     fs.mkdirSync(stage.logs, { recursive: true });
     fs.rmSync(stage.plans, { recursive: true, force: true });
     fs.mkdirSync(stage.plans, { recursive: true });
@@ -466,8 +484,24 @@ class Pipeline {
     });
 
     this.log('Porting the JavaScript patches');
-    const webClient = await this.step('port-js', () => this.portStrings('webclient', 'WebClient.js', plans.profile.webClient, fs.readFileSync(path.join(newBundle.dir, 'WebClient.js'), 'utf8'), () => true));
-    const wording = this.portStrings('loader', 'WasmPlayer.js', plans.profile.wording, fs.readFileSync(path.join(newBundle.dir, 'WasmPlayer.js'), 'utf8'), patch => ENGINE_ONLY_RUNTIME.test(patch[1]));
+    const overrides = old.data.equals(newWasm) ? null : loadOverrides(sha(old.data), sha(newWasm));
+    const webClientText = fs.readFileSync(path.join(newBundle.dir, 'WebClient.js'), 'utf8');
+    const webClientInput = plans.profile.webClient.filter(([from]) => {
+      const retired = overrides && overrides.webClientRetire && overrides.webClientRetire.find(entry => entry.from === from);
+      if (retired && (!retired.requires || webClientText.includes(retired.requires))) {
+        this.report.notes.push(`Retired WebClient.js patch \`${from}\`: the new build handles this natively.`);
+        return false;
+      }
+      return true;
+    });
+    const wordingInput = plans.profile.wording.map(patch => (overrides && overrides.wordingReplace && overrides.wordingReplace[patch[0]]) || patch);
+    if (overrides && overrides.wordingAdd) {
+      for (const patch of overrides.wordingAdd) {
+        if (!wordingInput.some(existing => existing[0] === patch[0])) wordingInput.push(patch);
+      }
+    }
+    const webClient = await this.step('port-js', () => this.portStrings('webclient', 'WebClient.js', webClientInput, webClientText, () => true));
+    const wording = this.portStrings('loader', 'WasmPlayer.js', wordingInput, fs.readFileSync(path.join(newBundle.dir, 'WasmPlayer.js'), 'utf8'), patch => patch[3] === true || ENGINE_ONLY_RUNTIME.test(patch[1]));
 
     const requiredFailed = () => report.units.filter(unit => unit.required && unit.status === 'failed');
     const optionalFailed = () => report.units.filter(unit => !unit.required && unit.status === 'failed');
@@ -476,7 +510,8 @@ class Pipeline {
       return this.finish(stage);
     }
 
-    this.flagPort = await this.step('flags', () => this.portFlags(old.data, newWasm, plans.profile.requiredFlags || {}));
+    const baseRequiredFlags = { ...(plans.profile.requiredFlags || {}), ...((overrides && overrides.requiredFlagsAdd) || {}) };
+    this.flagPort = await this.step('flags', () => this.portFlags(old.data, newWasm, baseRequiredFlags));
     const modelsNext = modelResult.next;
     const nextProfile = {};
     const filled = {
@@ -518,6 +553,10 @@ class Pipeline {
     }
 
     fs.writeFileSync(stage.index, indexHtmlFor(fs.readFileSync(path.join(this.publicDir, 'index.html'), 'utf8'), target.version, nextProfile.themeAddress));
+    const playerHtml = path.join(this.publicDir, 'player.html');
+    if (fs.existsSync(playerHtml)) {
+      fs.writeFileSync(stage.player, indexHtmlFor(fs.readFileSync(playerHtml, 'utf8'), target.version, nextProfile.themeAddress, 'public/player.html'));
+    }
 
     if (options.skipShaders) {
       this.warn('The shader port was skipped, so this stage cannot be applied.');
@@ -545,9 +584,11 @@ class Pipeline {
   }
 
   finish(stage) {
-    const { report } = this;
+    const { report, options } = this;
     report.finishedAt = new Date().toISOString();
     report.seconds = +((Date.now() - this.started) / 1000).toFixed(1);
+    report.skipShaders = Boolean(options.skipShaders);
+    report.complete = !options.skipShaders && !options.selftest && report.outcome !== OUTCOME.FAILED;
     if (stage) {
       report.stage = path.relative(ROOT, stage.root);
       writeJson(stage.reportJson, report);

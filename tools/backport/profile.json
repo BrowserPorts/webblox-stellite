@@ -1,35 +1,33 @@
 {
-  "version": "version-db62701aba0b4bcd",
+  "version": "version-1731910c86384bae",
   "wasm": {
     "functions": {
-      "PTHREAD_CREATE": 415,
-      "PTHREAD_SELF": 164336,
-      "OPERATOR_NEW": 167600,
-      "FILL_PARTICLES": 14503,
-      "CURVE_TABLE": 14419,
-      "CURVE_COPY": 14436,
-      "SHADOW_UPDATE": 17986,
-      "TILE_JOB": 18028,
-      "RENDER_OUTER": 17143,
-      "RENDER_PERFORM": 17080,
-      "LIGHTING": 19451,
-      "LIGHT_UPLOAD": 17834,
-      "RASTER_STATE": 136394,
-      "CULL_TREE": 17459,
-      "PACK_RECT": 17884,
-      "RECT_OF": 17885,
-      "CLEAR_PACKER": 17882,
-      "SCENE_PREPARE": 17443,
-      "BOUNDS_UPDATE": 15326,
-      "OCCLUSION": 15309,
-      "RENDER_CONFIG": 17482,
-      "TEXTURE_MARK": 18919,
-      "LOCKED_GATHER": 14912,
-      "LOCKED_MARK_B": 16165,
-      "LOCKED_MARK_C": 17842,
-      "CLUSTER_PREPARE": 14951,
-      "CLUSTER_DRAW": 14878,
-      "CLUSTER_NEW": 14927
+      "PTHREAD_CREATE": 780,
+      "PTHREAD_SELF": 157351,
+      "OPERATOR_NEW": 160573,
+      "CURVE_COPY": 144565,
+      "SHADOW_UPDATE": 146876,
+      "TILE_JOB": 146892,
+      "RENDER_OUTER": 146307,
+      "RENDER_PERFORM": 146233,
+      "LIGHTING": 148506,
+      "LIGHT_UPLOAD": 146775,
+      "RASTER_STATE": 8446,
+      "CULL_TREE": 146430,
+      "PACK_RECT": 146803,
+      "RECT_OF": 146811,
+      "CLEAR_PACKER": 146805,
+      "SCENE_PREPARE": 146421,
+      "BOUNDS_UPDATE": 145320,
+      "OCCLUSION": 145196,
+      "RENDER_CONFIG": 146451,
+      "TEXTURE_MARK": 147874,
+      "LOCKED_GATHER": 145436,
+      "LOCKED_MARK_B": 145604,
+      "LOCKED_MARK_C": 146782,
+      "CLUSTER_PREPARE": 145441,
+      "CLUSTER_DRAW": 145469,
+      "CLUSTER_NEW": 145386
     },
     "constants": {
       "CLUSTER_FIELDS": [
@@ -38,62 +36,51 @@
         300
       ],
       "BATCH_VECTOR": [
-        18009836,
-        18009840,
-        18009844
+        12324732,
+        12324736,
+        12324740
       ],
       "MAIN_EXIT_TEXT": "[LIFECYCLE] no startup place id; exiting\n"
     }
   },
-  "windows": "version-5a21b87bbc2641cf",
-  "themeAddress": 24316272,
+  "windows": "version-70bb79661b974de9",
+  "themeAddress": 16441120,
   "systemTheme": {
     "vtableSlots": [
-      5881,
-      5882,
-      5883,
-      5884
+      151178,
+      151179,
+      151180,
+      151181
     ],
     "typeIndex": 2,
     "valueOffset": 3600,
-    "vtableAddress": 2940468,
-    "patchedSha256": "fb19b22d8d8ecd95690992875fb6cc3466f461f2569b20553e4d1e6b4ad6c6af"
+    "vtableAddress": 8958460,
+    "patchedSha256": "b84a3024d3e590b60c81d6e2c0aa4ccbf68854f0e2d0cebdbfea54cfebdf3982"
   },
   "gateConstants": {
+    "mode": "enum",
     "functions": [
-      19807,
-      19808
+      148568,
+      148563
     ],
-    "apiAllowlistFlag": 8258972,
-    "vulkanName": "vulkan_desktop",
-    "webPackName": "glsles3_web",
-    "computeCapability": 94
+    "webApiEnum": 6,
+    "computeCapability": 106
   },
   "lightingGates": [
     {
-      "func": 19807,
-      "from": "419c8bf8032d0000410146",
-      "to": "419c8bf8032d0000410246"
+      "func": 148568,
+      "from": "4101200274418ffc00710d01",
+      "to": "410120027441cffc00710d01"
     },
     {
-      "func": 19807,
-      "from": "41efc5c40010",
-      "to": "41cda6840110"
+      "func": 148563,
+      "from": "2d006a4101470d00",
+      "to": "2d006a4101460d00"
     },
     {
-      "func": 19808,
-      "from": "419c8bf8032d0000410146",
-      "to": "419c8bf8032d0000410246"
-    },
-    {
-      "func": 19808,
-      "from": "41efc5c40010",
-      "to": "41cda6840110"
-    },
-    {
-      "func": 19808,
-      "from": "2d005e4101470d00",
-      "to": "2d005e4101460d00"
+      "func": 148563,
+      "from": "417671410246",
+      "to": "417271410246"
     }
   ],
   "wordmarkBoxes": [
@@ -217,12 +204,12 @@
       26
     ]
   ],
-  "bytecodeVersion": 9,
+  "bytecodeVersion": 14,
   "bytecodeEdits": [
     {
       "title": "Always follow the device theme",
-      "from": "020000004d01030e0300000065006800fb0302009f0301020e030700fb0300004d03034904000000520402009f0302025201030065005e00",
-      "to": "020000004d01030e0300000065006800fb0302009f03010200000000fb0300004d03034904000000520402009f0302025201030065005e00"
+      "from": "9f0301020e030700fb0300004d03034904000000520402009f0302025201030065005e00",
+      "to": "9f03010200000000fb0300004d03034904000000520402009f0302025201030065005e00"
     },
     {
       "title": "Skip the default theme experiment",
@@ -267,8 +254,8 @@
       1
     ],
     [
-      "async function Qe(){let e=await Ye();return e===\"contended\"?{kind:\"contended\"}:e!==null?{kind:\"acquired\",lease:e,mechanism:\"navigator-locks\"}:Ze()}",
-      "async function Qe(){return{kind:\"unavailable\"}}",
+      "async function tn(){let e=await Zt();return e===\"contended\"?{kind:\"contended\"}:e!==null?{kind:\"acquired\",lease:e,mechanism:\"navigator-locks\"}:en()}",
+      "async function tn(){return{kind:\"unavailable\"}}",
       1
     ],
     [
@@ -292,8 +279,8 @@
       1
     ],
     [
-      "n=t.headers.get(\"Content-Encoding\")?0:Number(t.headers.get(\"Content-Length\"))||0",
-      "n=Number(t.headers.get(\"X-Decoded-Length\"))||(t.headers.get(\"Content-Encoding\")?0:Number(t.headers.get(\"Content-Length\"))||0)",
+      "let i=n||o.headers.get(\"Content-Encoding\")?0:Number(o.headers.get(\"Content-Length\"))||0",
+      "let i=Number(o.headers.get(\"X-Decoded-Length\"))||(n||o.headers.get(\"Content-Encoding\")?0:Number(o.headers.get(\"Content-Length\"))||0)",
       1
     ],
     [
@@ -310,52 +297,59 @@
       "parseFloat(new URLSearchParams(window.location.search).get(\"renderScale\")||\"\")",
       "parseFloat(new URLSearchParams(window.location.search).get(\"renderScale\")||window.__webbloxRenderScale||\"\")",
       1
+    ],
+    [
+      "dn=[\".br\",\".gz\",\"\"]",
+      "dn=[\"\"]",
+      1,
+      true
+    ],
+    [
+      "C=k.renderer!==void 0?k.renderer===\"webgpu\":jt();k.renderer!==void 0&&(i.applicationSettings.FFlagWasmPreferWebGPU=C?\"True\":\"False\")",
+      "C=!1;(i.applicationSettings.FFlagWasmPreferWebGPU=\"False\")",
+      1,
+      true
     ]
   ],
   "webClient": [
     [
-      "function In(){if(!l._mainLoopChan){var e=new MessageChannel;l._mainLoopChan=e;var r=1,t=0;e.port1.onmessage=async function(){var n=performance.now()-t;n<r&&await new Promise(function(a){setTimeout(a,r-n)}),t=performance.now();try{await l._main_loop_iteration()}catch(a){console.error(\"main_loop_iteration threw\",a),l.reportEngineError?.(a)}e.port2.postMessage(0)},e.port2.postMessage(0)}}",
-      "function In(){if(!l._mainLoopChan){var e=new MessageChannel;l._mainLoopChan=e;var b=!1,t=0,f=typeof requestAnimationFrame==\"function\"&&typeof document!=\"undefined\";async function k(){if(b||window.__webbloxFrameHold&&window.__webbloxFrameHold(k))return;b=!0;var s=performance.now();Qe.fresh&&Qe.fresh();var g=window.__webgpuGL;g&&(g.inIteration=!0);try{await l._main_loop_iteration()}catch(a){console.error(\"main_loop_iteration threw\",a),l.reportEngineError?.(a)}g&&g.frameEnd();t=performance.now(),b=!1;window.__webbloxFrameLate&&window.__webbloxFrameLate(t-s,k)}function d(){requestAnimationFrame(d),k()}e.port1.onmessage=function(){(!f||document.hidden||performance.now()-t>100)&&k(),setTimeout(function(){e.port2.postMessage(0)},16)},f&&requestAnimationFrame(d),e.port2.postMessage(0)}}",
+      "function ja(){if(!l._mainLoopChan){var e=new MessageChannel;l._mainLoopChan=e;var r=1,t=0;e.port1.onmessage=async function(){var n=performance.now()-t;n<r&&await new Promise(function(a){setTimeout(a,r-n)}),t=performance.now();try{await l._main_loop_iteration()}catch(a){console.error(\"main_loop_iteration threw\",a),l.reportEngineError?.(a),a instanceof WebAssembly.RuntimeError&&l.markEngineFaulted?.()}e.port2.postMessage(0)},e.port2.postMessage(0)}}",
+      "function ja(){if(!l._mainLoopChan){var e=new MessageChannel;l._mainLoopChan=e;var _wbb=!1,t=0,f=typeof requestAnimationFrame==\"function\"&&typeof document!=\"undefined\";async function k(){if(_wbb||window.__webbloxFrameHold&&window.__webbloxFrameHold(k))return;_wbb=!0;var s=performance.now();nr.fresh&&nr.fresh();var g=window.__webgpuGL;g&&(g.inIteration=!0);try{await l._main_loop_iteration()}catch(a){console.error(\"main_loop_iteration threw\",a),l.reportEngineError?.(a),a instanceof WebAssembly.RuntimeError&&l.markEngineFaulted?.()}g&&g.frameEnd();t=performance.now(),_wbb=!1;window.__webbloxFrameLate&&window.__webbloxFrameLate(t-s,k)}function d(){requestAnimationFrame(d),k()}e.port1.onmessage=function(){(!f||document.hidden||performance.now()-t>100)&&k(),setTimeout(function(){e.port2.postMessage(0)},16)},f&&requestAnimationFrame(d),e.port2.postMessage(0)}}",
       1
     ],
     [
-      "Qe=()=>performance.timeOrigin+performance.now()",
-      "Qe=typeof document==\"undefined\"?()=>performance.timeOrigin+performance.now():((e,n=0,c=0,f=()=>(n++&15)==0?c=e+performance.now():c)=>(f.fresh=()=>{n=0},f))(performance.timeOrigin)",
+      "nr=()=>performance.timeOrigin+performance.now()",
+      "nr=typeof document==\"undefined\"?()=>performance.timeOrigin+performance.now():((e,n=0,c=0,f=()=>(n++&15)==0?c=e+performance.now():c)=>(f.fresh=()=>{n=0},f))(performance.timeOrigin)",
       1
     ],
     [
-      "function Jr(){c_(),We.__instrumented||(We.__instrumented=!0,G.instrumentWasmImports(We));var e=",
-      "function Jr(){c_(),We.__instrumented||(We.__instrumented=!0,G.instrumentWasmImports(We));typeof window<\"u\"&&(window.__webbloxImportPatches||[]).forEach(p=>p(We,Ae));typeof window>\"u\"&&globalThis.__wbThreadGl&&(importScripts(new URL(\"../js/gl-ops.js\",location.href).href,new URL(\"../js/gl-thread.js\",location.href).href),globalThis.__wbInstallThreadGl(We,Ae));var e=",
+      "function vt(){sp(),Le.__instrumented||(Le.__instrumented=!0,H.instrumentWasmImports(Le));var e=",
+      "function vt(){sp(),Le.__instrumented||(Le.__instrumented=!0,H.instrumentWasmImports(Le));typeof window<\"u\"&&(window.__webbloxImportPatches||[]).forEach(p=>p(Le,De));typeof window>\"u\"&&globalThis.__wbThreadGl&&(importScripts(new URL(\"../js/gl-ops.js\",location.href).href,new URL(\"../js/gl-thread.js\",location.href).href),globalThis.__wbInstallThreadGl(Le,De));var e=",
       1
     ],
     [
-      "e.postMessage({cmd:1,handlers:t,wasmMemory:Ae,wasmModule:de})",
-      "e.postMessage({cmd:1,handlers:t,wasmMemory:Ae,wasmModule:de,wbGl:globalThis.__webbloxThreadGl})",
+      "e.postMessage({cmd:1,handlers:t,wasmMemory:De,wasmModule:we})",
+      "e.postMessage({cmd:1,handlers:t,wasmMemory:De,wasmModule:we,wbGl:globalThis.__webbloxThreadGl})",
       1
     ],
     [
-      "Ae=t.wasmMemory,Vr(),de=t.wasmModule,$r(),oi(),Hr()",
-      "Ae=t.wasmMemory,Vr(),de=t.wasmModule,globalThis.__wbThreadGl=t.wbGl,$r(),oi(),Hr()",
+      "De=t.wasmMemory,mt(),we=t.wasmModule,bt(),Po(),_t()",
+      "De=t.wasmMemory,mt(),we=t.wasmModule,globalThis.__wbThreadGl=t.wbGl,bt(),Po(),_t()",
       1
     ],
     [
-      "try{await bi(t.start_routine,t.arg)}",
-      "try{t.arg===2119827488?await globalThis.__wbHelperLoop(se,Ae):await bi(t.start_routine,t.arg)}",
+      "try{await Qo(t.start_routine,t.arg)}",
+      "try{t.arg===2119827488?await globalThis.__wbHelperLoop(pe,De):await Qo(t.start_routine,t.arg)}",
       1
     ],
     [
-      "s_(se),de=c,se}function r(s)",
-      "s_(se),de=c,globalThis.__webbloxEngineExports=se,se}function r(s)",
+      "op(pe),we=c,pe}function r(s)",
+      "op(pe),we=c,globalThis.__webbloxEngineExports=pe,pe}function r(s)",
       1
     ],
     [
-      "console.log(\"[WebView JS] Setting iframe src to:\",s),E.src=s",
-      "console.log(\"[WebView JS] Setting iframe src to:\",s),E.src=window.__webbloxWebViewUrl?window.__webbloxWebViewUrl(s):s",
-      1
-    ],
-    [
-      "c=\"url(\"+w(r)+\")\"",
-      "c=\"url(\"+(p=>p[0]==\"/\"&&p[1]!=\"/\"?new URL(\"engine\"+p,location.href).href:p)(w(r))+\")\"",
+      "console.log(\"[WebView JS] Setting iframe src to:\",s),b.src=s",
+      "console.log(\"[WebView JS] Setting iframe src to:\",s),b.src=window.__webbloxWebViewUrl?window.__webbloxWebViewUrl(s):s",
       1
     ]
   ],
@@ -367,7 +361,7 @@
     "DFFlagDebugSkipOtaPatchVerification": "True",
     "DFIntNumConcurrentBatchWorkflowsPerAssetProviderInstance": "16",
     "FFlagUIGpuGradient12": "False",
-    "FFlagNetworkPerfTestClientAnalysis5": "False",
+    "FFlagNetworkPerfTestClientAnalysis6": "False",
     "FIntTM2NotSupportedUserMask": "3186654",
     "FIntTM2SupportedUserMask": "16",
     "FIntMaxCloudAssetDimension": "4096",
@@ -377,6 +371,8 @@
     "FFlagRenderFixCullHandleTransfer": "True",
     "FFlagShadowFValuesEnabled": "True",
     "FFlagTerrainShadowSkirtMainCamera": "True",
-    "FIntGLESUboBufferPaddingBytes": "16384"
+    "FIntGLESUboBufferPaddingBytes": "16384",
+    "FFlagWasmPreferWebGPU": "False",
+    "FFlagWebClientRenderQueryParams": "False"
   }
 }

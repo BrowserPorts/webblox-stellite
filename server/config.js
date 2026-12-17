@@ -3,7 +3,7 @@ const path = require('path');
 const PORT = Number(process.env.PORT) || 3000;
 const BASE = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(BASE, 'public');
-const ENGINE_VERSION = process.env.WEBBLOX_ENGINE_VERSION || 'version-db62701aba0b4bcd';
+const ENGINE_VERSION = process.env.WEBBLOX_ENGINE_VERSION || 'version-1731910c86384bae';
 
 const ASSETS_DIR = path.join(PUBLIC_DIR, 'assets');
 const ENGINE_DIR = process.env.WEBBLOX_ENGINE_DIR || path.join(PUBLIC_DIR, 'engine');

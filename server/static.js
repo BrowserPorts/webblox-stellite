@@ -7,6 +7,7 @@ const { ISOLATION_HEADERS, hasToken, tokenCookie } = require('./shared');
 const { clientId, newClientCookie } = require('./delivered');
 const { leavePlace } = require('./place-cache');
 const { eraFile, eraMetadata, requestEra, eraList } = require('./ui-eras');
+const { METADATA_NAME, findManifest, readManifest, formatManifestBuffer } = require('../tools/fsindex');
 
 const WASM_URL = `${ENGINE_URL}WebClient.wasm`;
 
@@ -490,7 +491,8 @@ function indexAll() {
   indexBundle(ENGINE_DIR);
 }
 indexAll();
-const METADATA_FILE = path.join(ENGINE_DIR, 'WebClient.metadata.json');
+const manifestEntry = findManifest(ENGINE_DIR);
+const METADATA_FILE = manifestEntry ? manifestEntry.full : path.join(ENGINE_DIR, METADATA_NAME);
 
 const missingAssetLog = new Set();
 
@@ -518,7 +520,7 @@ function onPublicChange(event, name) {
   statCache.clear();
   resolveCache.clear();
   const rel = String(name || '');
-  if (rel.startsWith('gen') && !rel.includes('metadata')) return;
+  if (rel.startsWith('gen') && !rel.includes('metadata') && !rel.includes('fsindex')) return;
   if (metadataStaleTimer) return;
   metadataStaleTimer = setTimeout(() => {
     metadataStaleTimer = null;
@@ -552,7 +554,7 @@ function buildPatchedMetadata(filePath) {
       if (st) sizes.set(record.rel, st.size);
     }
   }
-  const list = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  const { kind, list } = readManifest(filePath);
   let corrected = 0;
   for (const entry of list) {
     const actual = sizes.get(String(entry.path || '').replace(/^\//, ''));
@@ -576,10 +578,10 @@ function buildPatchedMetadata(filePath) {
     }
   }
 
-  const body = Buffer.from(JSON.stringify(list));
+  const body = formatManifestBuffer(list, kind);
   const tag = crypto.createHash('sha1').update(body).digest('base64url').slice(0, 22);
-  console.log(`[assets] metadata reconciled: ${corrected} size(s) corrected, ${added} file(s) added, ${list.length} entries`);
-  return { body, gzip: zlib.gzipSync(body, { level: 6 }), tag };
+  console.log(`[assets] ${kind} reconciled: ${corrected} size(s) corrected, ${added} file(s) added, ${list.length} entries`);
+  return { kind, body, gzip: zlib.gzipSync(body, { level: 6 }), tag };
 }
 
 function serveUiEra(req, res) {
@@ -594,10 +596,10 @@ function serveUiEras(req, res) {
 
 function serveMetadata(req, res, filePath) {
   patchedMetadata ??= buildPatchedMetadata(filePath);
-  const { body: metaBody, gzip: metaGzip, tag } = eraMetadata(req, patchedMetadata);
+  const { kind, body: metaBody, gzip: metaGzip, tag } = eraMetadata(req, patchedMetadata);
   const etag = `"meta-${tag}"`;
   const headers = {
-    'Content-Type': 'application/json',
+    'Content-Type': kind === 'fsindex' ? 'text/plain; charset=utf-8' : 'application/json',
     'Cache-Control': 'no-cache',
     ETag: etag,
     ...ISOLATION_HEADERS,

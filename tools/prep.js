@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { findManifest, readManifest, formatManifestBuffer } = require('./fsindex');
 
 const publicArg = process.argv.indexOf('--public');
 const BASE = publicArg >= 0 ? path.resolve(process.argv[publicArg + 1]) : path.join(__dirname, '..', 'public');
@@ -42,8 +43,9 @@ const served = rel => '/' + path.relative(BASE, files.get(rel).full).split(path.
 const routes = {};
 for (const rel of files.keys()) routes[rel] = served(rel);
 
-const metaFile = files.get('WebClient.metadata.json').full;
-const list = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+const manifest = findManifest(ENGINE_DIR);
+if (!manifest) throw new Error(`no WebClient manifest found in ${ENGINE_DIR}`);
+const { list } = readManifest(manifest.full);
 let corrected = 0, added = 0, aliased = 0;
 const known = new Set();
 for (const entry of list) {
@@ -61,9 +63,9 @@ for (const [rel, f] of files) {
   list.push({ path: `/${rel}`, size: f.size });
   added++;
 }
-routes['WebClient.metadata.json'] = '/gen/WebClient.metadata.json';
+routes[manifest.name] = `/gen/${manifest.name}`;
 
 fs.mkdirSync(path.join(BASE, 'gen'), { recursive: true });
-fs.writeFileSync(path.join(BASE, 'gen', 'WebClient.metadata.json'), JSON.stringify(list));
+fs.writeFileSync(path.join(BASE, 'gen', manifest.name), formatManifestBuffer(list, manifest.kind));
 fs.writeFileSync(path.join(BASE, 'gen', 'routes.json'), JSON.stringify(routes));
-console.log(`routes: ${Object.keys(routes).length}, metadata: ${corrected} size(s) corrected, ${added} added, ${aliased} aliased`);
+console.log(`routes: ${Object.keys(routes).length}, ${manifest.name}: ${corrected} size(s) corrected, ${added} added, ${aliased} aliased`);

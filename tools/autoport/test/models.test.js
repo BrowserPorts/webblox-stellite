@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const { encodeForRoblox, COMPILE_FLAGS } = require('../../luau-bytecode');
+const { encodeForRoblox, COMPILE_FLAGS, MAX_SUPPORTED_VERSION } = require('../../luau-bytecode');
 const L = require('../luau/bytecode');
 const { readModuleScripts } = require('../luau/rbxm');
 const { portModels, portEdit, ModelSet } = require('../patches/models');
@@ -20,7 +20,8 @@ function compile(source) {
   try {
     const file = path.join(dir, 'script.luau');
     fs.writeFileSync(file, source);
-    return encodeForRoblox(execFileSync('luau-compile', ['--binary', '-O2', '-g1', `--fflags=${COMPILE_FLAGS.join(',')}`, file], { stdio: ['ignore', 'pipe', 'pipe'] }));
+    const args = ['--binary', '-O2', '-g1', ...(COMPILE_FLAGS.length ? [`--fflags=${COMPILE_FLAGS.join(',')}`] : []), file];
+    return encodeForRoblox(execFileSync('luau-compile', args, { stdio: ['ignore', 'pipe', 'pipe'] }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -262,8 +263,9 @@ test('portModels reports each edit and missing pieces', { skip }, () => {
 
 test('a newer bytecode version is reported', { skip }, () => {
   const { oldSource, newSource } = fixture();
-  const version = L.parse(newSource).version;
-  const profile = { wordmarkInsets: [], bytecodeEdits: [], scriptReplacements: {}, settingsAnchors: [], bytecodeVersion: version - 1 };
-  const { results } = portModels({ oldModels: { InExperience: modelOf({ Theme: oldSource }) }, newModels: { InExperience: modelOf({ Theme: newSource }) }, profile, bundles: null });
+  const newer = Buffer.from(newSource);
+  newer[L.PREFIX.length] = MAX_SUPPORTED_VERSION + 1;
+  const profile = { wordmarkInsets: [], bytecodeEdits: [], scriptReplacements: {}, settingsAnchors: [], bytecodeVersion: MAX_SUPPORTED_VERSION };
+  const { results } = portModels({ oldModels: { InExperience: modelOf({ Theme: oldSource }) }, newModels: { InExperience: modelOf({ Theme: newer }) }, profile, bundles: null });
   assert.equal(results.find(result => result.id === 'bytecode-version').status, 'failed');
 });

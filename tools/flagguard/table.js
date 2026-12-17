@@ -9,14 +9,20 @@ const { readModuleScripts } = require('../autoport/luau/rbxm');
 const Luau = require('../autoport/luau/bytecode');
 const { Machine } = require('./machine');
 
-const FORMAT = 3;
+const FORMAT = 4;
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{2,}$/;
 const KIND_PREFIX = { 1: 'F', 2: 'DF', 4: 'SF' };
 const TYPES = ['Flag', 'Int', 'Log', 'String'];
+const DESCRIPTOR_TYPE_DEFAULT = { 0: 'Flag', 1: 'Flag', 2: 'Int', 3: 'String', 4: 'Log' };
 const KEY_PREFIX = /^(DF|SF|F)(Flag|Int|Log|String)/;
 const KEY_SCOPE = /_(PlaceFilter|UniverseFilter|DataCenterFilter|IXP|IXPValue|Staged)$/;
 const OP_CALL = 0x10;
 const OP_I32_CONST = 0x41;
+const OP_I32_SHL = 0x74;
+const OP_I32_ADD = 0x6a;
+const OP_I32_LOAD = 0x28;
+const OP_I32_LOAD8_U = 0x2d;
+const OP_BR_TABLE = 0x0e;
 const MIN_REGISTRATION_SITES = 20;
 const MIN_LIST_STORES = 3;
 const MIN_LIST_LENGTH = 8;
@@ -371,6 +377,140 @@ function defaultOf(image, address, type) {
   return null;
 }
 
+const DESCRIPTOR_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function readDescriptorName(image, namePtr, nameLen) {
+  if (!namePtr || !nameLen || nameLen > 255 || !image.contains(namePtr) || !image.contains(namePtr + nameLen - 1)) return null;
+  const start = namePtr - image.low;
+  const name = image.bytes.toString('latin1', start, start + nameLen);
+  return DESCRIPTOR_IDENTIFIER.test(name) ? name : null;
+}
+
+function readNativeDescriptorArray(image, base, limit = MAX_LIST_LENGTH) {
+  const entries = [];
+  for (let i = 0; i < limit; i++) {
+    const ptr = image.word(base + i * 4);
+    if (!ptr || !image.contains(ptr) || !image.contains(ptr + 16)) break;
+    const namePtr = image.word(ptr);
+    const nameLen = image.word(ptr + 4);
+    const address = image.word(ptr + 8);
+    const kind = image.word(ptr + 12);
+    const typeByte = image.bytes[ptr + 16 - image.low];
+    if (!KIND_PREFIX[kind] || typeByte > 4) break;
+    const name = readDescriptorName(image, namePtr, nameLen);
+    if (!name) break;
+    entries.push({ name, address, kind, typeByte });
+  }
+  return entries;
+}
+
+function readVersionDescriptorArray(image, base, limit = MAX_LIST_LENGTH) {
+  const entries = [];
+  for (let i = 0; i < limit; i++) {
+    const ptr = image.word(base + i * 4);
+    if (!ptr || !image.contains(ptr) || !image.contains(ptr + 8)) break;
+    const namePtr = image.word(ptr);
+    const nameLen = image.word(ptr + 4);
+    const version = image.word(ptr + 8);
+    if (!version || version > MAX_VERSION) break;
+    const name = readDescriptorName(image, namePtr, nameLen);
+    if (!name) break;
+    entries.push({ name, version });
+  }
+  return entries;
+}
+
+function resolveDescriptorTypes(entries, names) {
+  const byByte = new Map();
+  for (const entry of entries) {
+    if (!byByte.has(entry.typeByte)) byByte.set(entry.typeByte, []);
+    byByte.get(entry.typeByte).push(entry);
+  }
+  const map = new Map();
+  for (const [typeByte, list] of byByte) {
+    const inferred = typeOfCallee(list, names);
+    map.set(typeByte, inferred || DESCRIPTOR_TYPE_DEFAULT[typeByte] || null);
+  }
+  return map;
+}
+
+function scanDescriptorTables(module, image, names) {
+  const buf = module.buffer;
+  const TYPE_DISPATCH_BYTES = Buffer.from([OP_I32_LOAD8_U, 0x00, 16, OP_BR_TABLE]);
+  const instruction = {};
+  for (let func = module.importCount; func < module.functionCount; func++) {
+    const { start, end } = module.bodyBounds(func);
+    if (end - start < 200) continue;
+    if (buf.subarray(start, end).indexOf(TYPE_DISPATCH_BYTES) < 0) continue;
+    let at = bodyStart(buf, start);
+    let hasTypeDispatch = false;
+    let op4 = -1, a4 = 0, op3 = -1, a3 = 0, op2 = -1, a2 = 0, op1 = -1, a1 = 0;
+    const bases = new Set();
+    const consts = new Set();
+    while (at < end) {
+      readInstruction(buf, at, instruction);
+      at = instruction.end;
+      const op = instruction.op;
+      const a = instruction.a;
+      if (op === OP_I32_CONST && a >= MIN_VERSION_SITES) consts.add(a);
+      if (op === OP_BR_TABLE && op1 === OP_I32_LOAD8_U && a1 === 16) hasTypeDispatch = true;
+      if (
+        op === OP_I32_LOAD && a === 0 &&
+        op1 === OP_I32_ADD &&
+        op2 === OP_I32_CONST && image.contains(a2) &&
+        op3 === OP_I32_SHL &&
+        op4 === OP_I32_CONST && a4 === 2
+      ) {
+        bases.add(a2);
+      }
+      op4 = op3; a4 = a3;
+      op3 = op2; a3 = a2;
+      op2 = op1; a2 = a1;
+      op1 = op; a1 = a;
+    }
+    if (!hasTypeDispatch || !bases.size) continue;
+    let nativeEntries = null;
+    let nativeBase = null;
+    for (const base of bases) {
+      const list = readNativeDescriptorArray(image, base);
+      if (list.length >= MIN_ENGINE_KEYS && consts.has(list.length)) {
+        nativeEntries = list;
+        nativeBase = base;
+        break;
+      }
+    }
+    if (!nativeEntries) continue;
+    const nativeNames = new Set(nativeEntries.map(entry => entry.name));
+    const versions = new Map();
+    let versionBase = null;
+    let bestVersionList = null;
+    for (const base of bases) {
+      if (base === nativeBase) continue;
+      const list = readVersionDescriptorArray(image, base);
+      if (!list.length || !consts.has(list.length)) continue;
+      if (!list.some(item => item.version >= 2)) continue;
+      const matched = list.filter(item => nativeNames.has(item.name)).length;
+      if (matched < list.length * 0.5) continue;
+      if (!bestVersionList || list.length > bestVersionList.length) {
+        bestVersionList = list;
+        versionBase = base;
+      }
+    }
+    if (bestVersionList) {
+      for (const item of bestVersionList) versions.set(item.name, item.version);
+    }
+    const typeMap = resolveDescriptorTypes(nativeEntries, names);
+    const registrations = [];
+    for (const entry of nativeEntries) {
+      const type = typeMap.get(entry.typeByte);
+      if (!type) continue;
+      registrations.push({ name: entry.name, address: entry.address, kind: entry.kind, type });
+    }
+    return { func, nativeBase, versionBase, registrations, versions };
+  }
+  return null;
+}
+
 function buildEngineTable(wasm, channels, { time = () => {} } = {}) {
   const module = new WasmModule(wasm);
   const image = new MemoryImage(module);
@@ -394,16 +534,32 @@ function buildEngineTable(wasm, channels, { time = () => {} } = {}) {
       if (inner !== null && map.has(inner) && !callees.some(item => item.callee === inner)) accept(inner, shape, type, map.get(inner));
     }
   }
+  let descriptorRegistry = null;
+  if (!callees.length) {
+    descriptorRegistry = scanDescriptorTables(module, image, names);
+    if (descriptorRegistry) {
+      const byType = new Map();
+      for (const entry of descriptorRegistry.registrations) {
+        registrations.push(entry);
+        byType.set(entry.type, (byType.get(entry.type) || 0) + 1);
+      }
+      for (const [type, sites] of byType) callees.push({ callee: descriptorRegistry.func, shape: 'descriptor-array', type, sites });
+    }
+  }
   const registeredNames = new Set(registrations.map(entry => entry.name));
-  const target = findVersionFunction(module, image, versionSites, registeredNames);
+  const target = descriptorRegistry && descriptorRegistry.versions.size ? null : findVersionFunction(module, image, versionSites, registeredNames);
   time('version function');
   const startup = runStartup(module, image, target, names);
   time('startup');
+  const versions = new Map(startup.versions);
+  if (descriptorRegistry) {
+    for (const [name, version] of descriptorRegistry.versions) versions.set(name, version);
+  }
   const listed = new Set(registrations.map(entry => `${entry.kind}:${entry.type}:${entry.name}`));
   for (const entry of startup.listFlags) if (!listed.has(`${entry.kind}:${entry.type}:${entry.name}`)) registrations.push(entry);
   const keys = {};
   for (const entry of registrations) {
-    const version = startup.versions.has(entry.name) && !entry.list ? startup.versions.get(entry.name) : null;
+    const version = versions.has(entry.name) && !entry.list ? versions.get(entry.name) : null;
     const key = `${KIND_PREFIX[entry.kind]}${entry.type}${entry.name}${version === null ? '' : version}`;
     const value = { name: entry.name, address: entry.address, type: entry.type, version, default: entry.list ? entry.default : defaultOf(image, entry.address, entry.type) };
     if (entry.list) value.list = true;
@@ -415,10 +571,11 @@ function buildEngineTable(wasm, channels, { time = () => {} } = {}) {
     keys,
     byName,
     callees,
+    strategy: descriptorRegistry ? 'descriptor-array' : 'call-sites',
     listFlags: startup.listFlags.length,
-    versionFunction: target,
-    versionedNames: startup.versions.size,
-    versionCallers: startup.versionCallers,
+    versionFunction: descriptorRegistry && descriptorRegistry.versions.size ? descriptorRegistry.func : target,
+    versionedNames: versions.size,
+    versionCallers: descriptorRegistry && descriptorRegistry.versions.size ? descriptorRegistry.versions.size : startup.versionCallers,
     unresolvedVersions: startup.unresolved,
     startupSteps: startup.steps,
     startupExhausted: startup.exhausted,
@@ -590,4 +747,4 @@ function tableFor(engineDir, channels, { cacheDir, log = () => {} } = {}) {
   return table;
 }
 
-module.exports = { buildTable, buildEngineTable, buildLuaTable, checkTable, resolve, splitKey, baseKey, tableFor, sha256, channelNames, runStartup, scanRegistrations, KEY_PREFIX, KEY_SCOPE, FORMAT };
+module.exports = { buildTable, buildEngineTable, buildLuaTable, checkTable, resolve, splitKey, baseKey, tableFor, sha256, channelNames, runStartup, scanRegistrations, scanDescriptorTables, KEY_PREFIX, KEY_SCOPE, FORMAT };

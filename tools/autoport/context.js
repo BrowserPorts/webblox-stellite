@@ -61,12 +61,13 @@ class FunctionEdits {
 }
 
 class PortContext {
-  constructor({ oldModule, newModule, matcher, profile, identity = false }) {
+  constructor({ oldModule, newModule, matcher, profile, identity = false, overrides = null }) {
     this.oldModule = oldModule;
     this.newModule = newModule;
     this.matcher = matcher;
     this.profile = profile;
     this.identity = identity;
+    this.overrides = overrides;
     this.decodedCache = new Map();
     this.alignmentCache = new Map();
     this.notes = [];
@@ -97,6 +98,8 @@ class PortContext {
 
   mapFunction(oldIndex) {
     if (this.identity) return oldIndex;
+    const manual = this.overrides?.functions?.[String(oldIndex)];
+    if (manual !== undefined) return manual;
     return this.matcher.map[oldIndex];
   }
 
@@ -315,6 +318,8 @@ class PortContext {
 
   resolveAddress(oldValue) {
     if (this.identity) return { value: oldValue, how: 'identity' };
+    const manual = this.overrides?.addresses?.[String(oldValue)];
+    if (typeof manual === 'number') return { value: manual, how: 'override' };
     if (!this.addressResolver) {
       this.addressResolver = new AddressResolver(this.matcher, (func, target) => ({
         alignment: this.alignment(func, target),

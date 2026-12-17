@@ -42,13 +42,15 @@ async function main() {
   console.log('WebBlox smoke test\n');
 
   let patchOutput = '';
+  let patchExitedOk = false;
   try {
     patchOutput = execFileSync(process.execPath, [path.join(__dirname, 'patch-engine.js'), '--check', ...PATCH_ARGS], { encoding: 'utf8' });
+    patchExitedOk = true;
   } catch (err) {
-    patchOutput = String(err.stdout || err.message);
+    patchOutput = String(err.stdout || err.stderr || err.message);
   }
   const failed = patchOutput.split('\n').filter(l => /FAILED|needed/.test(l));
-  check('engine patches are applied', failed.length === 0, failed.map(l => l.trim()).join('; '));
+  check('engine patches are applied', patchExitedOk && failed.length === 0, failed.length ? failed.map(l => l.trim()).join('; ') : (patchExitedOk ? '' : patchOutput.trim().slice(-200)));
 
   const chrome = findChrome();
   if (!chrome) {
@@ -94,7 +96,7 @@ async function main() {
     const isolated = await waitFor(() => tab.evaluate('window.crossOriginIsolated === true'), 20);
     check('page is cross-origin isolated', Boolean(isolated));
 
-    const loaded = await waitFor(() => tab.evaluate("(() => { const o = document.getElementById('loading-overlay'); return !o || o.hidden || o.classList.contains('loading-exiting'); })()"), TIMEOUT_S);
+    const loaded = await waitFor(() => tab.evaluate("(() => { if (!window.__webbloxEngineVersion) return false; const o = document.getElementById('loading-overlay'); return Boolean(o && (o.hidden || o.classList.contains('loading-exiting'))); })()"), TIMEOUT_S);
     check('loader finishes and the launcher starts', Boolean(loaded));
     if (!loaded) {
       const problems = consoleLines.filter(line => /^(error|exception|warning|assert)|abort|RuntimeError|unreachable|Aborted/i.test(line));
@@ -103,10 +105,21 @@ async function main() {
       console.log('');
     }
 
-    const theme = await waitFor(() => tab.evaluate(`(() => { const M = window.Module; const H = M && (M.HEAP32 || (M.wasmMemory && new Int32Array(M.wasmMemory.buffer))); return H ? H[${THEME_ADDRESS} >> 2] : null; })()`), 30);
-    check('device theme reaches the engine', theme === 1 || theme === 2, theme === 1 ? 'light' : theme === 2 ? 'dark' : String(theme));
+    const luaAppReady = await waitFor(() => consoleLines.some(line => line.includes('setStage: (stage:LuaApp)')) && consoleLines.some(line => line.includes('initialize returned, code: 0')), 30);
+    check('engine reaches LuaApp stage', Boolean(luaAppReady));
 
-    const signedIn = await tab.evaluate("fetch('/__proxy__/https://users.roblox.com/v1/users/authenticated').then(r => r.status === 200).catch(() => false)");
+    const flagSet = await tab.evaluate('window.__webbloxFlagSet || null').catch(() => null);
+    check('WebBlox flag pipeline intercepted settings', Boolean(flagSet && flagSet.entries > 0), flagSet ? `${flagSet.name} (${flagSet.app || 'unknown'}, ${flagSet.entries} flags)` : 'not intercepted');
+
+    if (Number.isInteger(THEME_ADDRESS) && THEME_ADDRESS > 0) {
+      const theme = await waitFor(() => tab.evaluate(`(() => { const M = window.Module; const H = M && (M.HEAP32 || (M.wasmMemory && new Int32Array(M.wasmMemory.buffer))); return H ? H[${THEME_ADDRESS} >> 2] : null; })()`), 30);
+      check('device theme reaches the engine', theme === 1 || theme === 2, theme === 1 ? 'light' : theme === 2 ? 'dark' : String(theme));
+    }
+
+    const liveCanvas = await tab.evaluate("new Promise(resolve => { const c = document.querySelector('canvas'); if (!c || !c.width || !c.height) { resolve(null); return; } let n = 0; const tick = () => { if (++n >= 3) resolve({ width: c.width, height: c.height }); else requestAnimationFrame(tick); }; requestAnimationFrame(tick); })").catch(() => null);
+    check('render loop and canvas are active', Boolean(liveCanvas), liveCanvas ? `${liveCanvas.width}x${liveCanvas.height}` : 'no active canvas');
+
+    const signedIn = await tab.evaluate("fetch('/__proxy__/https://users.roblox.com/v1/users/authenticated').then(r => r.status === 200).catch(() => false)").catch(() => false);
     if (signedIn) {
       const policy = await tab.evaluate("fetch('/__proxy__/https://apis.roblox.com/guac-v2/v1/bundles/app-policy').then(r => r.json()).then(p => p.EnableWebViewSupport === true).catch(() => false)");
       check('app policy enables web views', policy === true);
@@ -123,8 +136,10 @@ async function main() {
       console.log('  skip  signed-in checks (sign in once in a profile and pass it as WEBBLOX_PROFILE)');
     }
 
-    await sleep(3000);
-    const shot = await tab.send('Page.captureScreenshot', { format: 'png' });
+    await sleep(4000);
+    const fatalErrors = consoleLines.filter(line => /^exception:|RuntimeError|Aborted\(|startup failed|wasm.*unreachable/i.test(line));
+    check('no fatal WASM or JS runtime errors', fatalErrors.length === 0, fatalErrors.length ? fatalErrors[0].slice(0, 240) : '');
+    const shot = await tab.send('Page.captureScreenshot', { format: 'png' }).catch(() => ({}));
     if (shot.result && shot.result.data) {
       fs.mkdirSync(path.dirname(OUT), { recursive: true });
       fs.writeFileSync(OUT, Buffer.from(shot.result.data, 'base64'));

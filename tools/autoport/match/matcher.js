@@ -2,7 +2,7 @@
 
 const { KIND, bodyStart, readInstruction, EXTERNAL } = require('../wasm/module');
 const { Hash2, mix, minHashSimilarity, MIN_HASH_BANDS, MIN_HASH_MIN_SIZE } = require('./features');
-const { alignTokens } = require('./align');
+const { alignTokens, matchedPairCount } = require('./align');
 
 const HOW = {
   NONE: 0,
@@ -460,12 +460,18 @@ class Matcher {
     return tokens;
   }
 
-  similarity(a, b) {
+  similarity(a, b, minSimilarity = 0) {
     const oldTokens = this.tokensFor(0, a);
     const newTokens = this.tokensFor(1, b);
-    if (!oldTokens.length && !newTokens.length) return 1;
-    const pairs = alignTokens(oldTokens, newTokens);
-    return pairs.length / (oldTokens.length + newTokens.length);
+    const total = oldTokens.length + newTokens.length;
+    if (!total) return 1;
+    if (minSimilarity > 0) {
+      const upper = (2 * Math.min(oldTokens.length, newTokens.length)) / total;
+      if (upper < minSimilarity) return 0;
+      const maxEdits = Math.floor(total * (1 - minSimilarity)) + 1;
+      return matchedPairCount(oldTokens, newTokens, maxEdits) / total;
+    }
+    return matchedPairCount(oldTokens, newTokens) / total;
   }
 
   neighborScore(a, b) {
@@ -523,8 +529,10 @@ class Matcher {
       }
     }
     const proposals = [];
+    let scanned = 0;
     for (let func = from.importCount; func < from.total; func++) {
       if (this.map[func] >= 0 || from.sizes[func] < MIN_FUZZY_SIZE) continue;
+      if (++scanned % 25000 === 0) this.log(`  fuzzy scanned ${scanned} functions, ${proposals.length} proposals`);
       const signature = from.signatures[func];
       const candidates = new Map();
       const add = (target, weight) => {
@@ -553,7 +561,8 @@ class Matcher {
       let bestScore = 0;
       let secondScore = 0;
       for (const [target] of ranked) {
-        const score = this.pairScore(func, target);
+        const cutoff = Math.max(FUZZY_ACCEPT - FUZZY_MARGIN, bestScore - FUZZY_MARGIN, secondScore) - 1e-6;
+        const score = this.pairScore(func, target, cutoff);
         if (score > bestScore) {
           secondScore = bestScore;
           bestScore = score;
@@ -575,15 +584,23 @@ class Matcher {
     return linked;
   }
 
-  pairScore(a, b) {
+  pairScore(a, b, minScore = 0) {
     const sizeA = this.from.sizes[a];
     const sizeB = this.to.sizes[b];
     const ratio = Math.min(sizeA, sizeB) / Math.max(sizeA, sizeB);
     if (ratio < 0.3) return 0;
-    const textual = this.similarity(a, b);
     const neighbors = this.neighborScore(a, b);
     const weight = Math.min(1, neighbors.known / 4);
-    return textual * (1 - 0.4 * weight) + neighbors.ratio * 0.4 * weight;
+    const neighborPart = neighbors.ratio * 0.4 * weight;
+    const textWeight = 1 - 0.4 * weight;
+    let minTextual = 0;
+    if (minScore > 0) {
+      minTextual = (minScore - neighborPart) / textWeight;
+      if (minTextual > 1) return 0;
+    }
+    const textual = this.similarity(a, b, minTextual > 0 ? minTextual : 0);
+    if (textual === 0 && minTextual > 0) return 0;
+    return textual * textWeight + neighborPart;
   }
 
   verify() {

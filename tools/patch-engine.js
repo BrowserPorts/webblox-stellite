@@ -306,15 +306,38 @@ const LUA_DIR = path.join(__dirname, 'lua');
 function luauModule(name) {
   const source = path.join(LUA_DIR, `${name}.luau`);
   const built = path.join(LUA_DIR, `${name}.bytecode`);
+  const isLiveBundle = path.resolve(BUNDLE) === path.resolve(ROOT, 'public', 'engine');
+  const maxVersion = PROFILE.bytecodeVersion || 14;
+  let compiled;
   try {
-    const compiled = execFileSync('luau-compile', ['--binary', '-O2', '-g1', `--fflags=${COMPILE_FLAGS.join(',')}`, source], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const encoded = encodeForRoblox(compiled);
-    if (!fs.existsSync(built) || !fs.readFileSync(built).equals(encoded)) writeFile(built, encoded);
-    return encoded;
+    const args = ['--binary', '-O2', '-g1', ...(COMPILE_FLAGS.length ? [`--fflags=${COMPILE_FLAGS.join(',')}`] : []), source];
+    compiled = execFileSync('luau-compile', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
-    if (err.code !== 'ENOENT') throw new Error(`luau-compile failed on ${name}.luau: ${String(err.stderr || err.message).trim()}`);
-    return fs.readFileSync(built);
+    if (err.code === 'ENOENT' && fs.existsSync(built)) {
+      const cached = fs.readFileSync(built);
+      const cachedVersion = cached[8];
+      if (cachedVersion && cachedVersion <= maxVersion) return cached;
+      throw new Error(`luau-compile not found and cached ${name}.bytecode is v${cachedVersion} (engine expects <= v${maxVersion})`);
+    }
+    throw new Error(`luau-compile failed on ${name}.luau: ${String(err.stderr || err.message).trim()}`);
   }
+  let encoded;
+  try {
+    encoded = encodeForRoblox(compiled, PROFILE.bytecodeVersion);
+  } catch (err) {
+    const compiledVersion = compiled[0];
+    if (compiledVersion > maxVersion && fs.existsSync(built)) {
+      const cached = fs.readFileSync(built);
+      const cachedVersion = cached[8];
+      if (cachedVersion && cachedVersion <= maxVersion) {
+        console.warn(`  note: using cached ${path.relative(ROOT, built)} (v${cachedVersion}) because luau-compile emitted v${compiledVersion} (engine expects <= v${maxVersion})`);
+        return cached;
+      }
+    }
+    throw new Error(`encodeForRoblox failed on ${name}.luau: ${String(err.message || err).trim()}`);
+  }
+  if (isLiveBundle && (!fs.existsSync(built) || !fs.readFileSync(built).equals(encoded))) writeFile(built, encoded);
+  return encoded;
 }
 
 const SCRIPT_REPLACEMENTS = PROFILE.scriptReplacements;

@@ -134,6 +134,25 @@ function fullbrightClasses(pack, core) {
   return classes;
 }
 
+function globalsFieldTypes(structBody) {
+  if (!structBody) return null;
+  return structBody
+    .split(';')
+    .map(part => part.trim())
+    .filter(Boolean)
+    .map(decl => {
+      const m = decl.match(/^(\w+)\s+\w+(\[\d+\])?$/);
+      return m ? `${m[1]}${m[2] || ''}` : decl;
+    });
+}
+
+function globalsPrefixCompatible(oldStruct, newStruct) {
+  const before = globalsFieldTypes(oldStruct);
+  const after = globalsFieldTypes(newStruct);
+  if (!before || !after || after.length < before.length) return false;
+  return before.every((type, i) => after[i] === type);
+}
+
 function checkShaders(results, oldPackFile, newPackFile) {
   const newPack = readPack(fs.readFileSync(newPackFile));
   const names = new Set(newPack.shaders.map(shader => shader.name));
@@ -161,7 +180,18 @@ function checkShaders(results, oldPackFile, newPackFile) {
   const oldStruct = globalsStruct(oldPack);
   const newStruct = globalsStruct(newPack);
   const same = oldStruct !== null && oldStruct === newStruct;
-  record(results, 'globals-struct', same, same ? 'the frame constant layout is unchanged' : `The frame constant struct changed, so the CB0 rows in public/js/fullbright.js and public/js/light-grid.js need checking. Before: ${oldStruct}. Now: ${newStruct}`, 'error');
+  const tailCompatible = !same && globalsPrefixCompatible(oldStruct, newStruct) && froxelOk;
+  record(
+    results,
+    'globals-struct',
+    same || tailCompatible,
+    same
+      ? 'the frame constant layout is unchanged'
+      : tailCompatible
+        ? 'the frame constant struct only appended trailing fields; existing CB0 rows are unchanged'
+        : `The frame constant struct changed, so the CB0 rows in public/js/fullbright.js and public/js/light-grid.js need checking. Before: ${oldStruct}. Now: ${newStruct}`,
+    'error',
+  );
 
   const core = fullbrightCore();
   if (!core) return record(results, 'fullbright-classes', false, 'could not load public/js/fullbright.js');
@@ -186,7 +216,10 @@ function checkShaders(results, oldPackFile, newPackFile) {
   };
   const oldBlocks = blockSizes(oldPack);
   const newBlocks = blockSizes(newPack);
-  const resized = [...newBlocks].filter(([block, size]) => oldBlocks.has(block) && oldBlocks.get(block) !== size).map(([block, size]) => `CB${block} went from ${oldBlocks.get(block)} to ${size} rows`);
+  const resized = [...newBlocks]
+    .filter(([block, size]) => oldBlocks.has(block) && oldBlocks.get(block) !== size)
+    .filter(([block, size]) => !(block === 0 && tailCompatible && size > oldBlocks.get(block)))
+    .map(([block, size]) => `CB${block} went from ${oldBlocks.get(block)} to ${size} rows`);
   record(results, 'uniform-blocks', !resized.length, resized.length ? `Uniform blocks changed size: ${resized.join('; ')}. Check ENGINE_BLOCK_VEC4 in tools/port-shaders.js and MAX_LIGHTS in public/js/light-grid.js.` : 'uniform blocks keep their sizes', 'error');
 
   const oldPorted = oldPack.variants.length;

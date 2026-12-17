@@ -18,7 +18,7 @@
         var M = window.Module;
         var heap = M && (M.HEAP32 || (M.wasmMemory && new Int32Array(M.wasmMemory.buffer)));
         if (!heap) return false;
-        heap[24316272 >> 2] = scheme.matches ? 2 : 1;
+        heap[16441120 >> 2] = scheme.matches ? 2 : 1;
         return true;
       };
       var timer = setInterval(function () {
@@ -406,7 +406,7 @@
     };
 
     const fetchWithoutSettings = window.fetch;
-    const FLAG_SETTINGS_URL = /\/v2\/settings\/application\/WebClientApp(\/bucket\/[^?]*)?(\?|$)/;
+    const FLAG_SETTINGS_URL = /(?:^|\/__proxy__\/)https?:\/\/clientsettings(?:cdn)?\.roblox\.com\/v2\/settings\/application\/((?:Mac|Windows|Android|iOS)?WebClientApp)(\/bucket\/[^?]*)?(\?|$)/;
     const IXP_KEY = 'rbxIxpSettings.v1';
     const FLAG_SET_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
     const flagSetName = () => {
@@ -438,7 +438,9 @@
     };
     window.fetch = function (input, init) {
       const url = typeof input === 'string' ? input : input && input.url;
-      if (typeof url !== 'string' || !FLAG_SETTINGS_URL.test(url)) return fetchWithoutSettings.apply(this, arguments);
+      const settingsMatch = typeof url === 'string' ? url.match(FLAG_SETTINGS_URL) : null;
+      if (!settingsMatch) return fetchWithoutSettings.apply(this, arguments);
+      const settingsApp = settingsMatch[1];
       const self = this;
       const args = arguments;
       return (async () => {
@@ -469,8 +471,8 @@
         }
         const applicationSettings = Object.assign(base, local, settingsFlags(loadSettings()), urlFlags);
         window.__webbloxFlags = applicationSettings;
-        window.__webbloxFlagSet = { name: set ? name : 'live', pinnedAt: set ? set.pinnedAt : null, entries: Object.keys(applicationSettings).length };
-        console.log(set ? `[flags] Using the ${name} flag set from ${set.pinnedAt}` : "[flags] Using Roblox's live flags");
+        window.__webbloxFlagSet = { name: set ? name : 'live', app: settingsApp, pinnedAt: set ? set.pinnedAt : null, entries: Object.keys(applicationSettings).length };
+        console.log(set ? `[flags] Using the ${name} flag set from ${set.pinnedAt} (${settingsApp})` : `[flags] Using Roblox's live flags (${settingsApp})`);
         return new Response(JSON.stringify({ applicationSettings }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       })();
     };
@@ -704,7 +706,7 @@
         workerStubUrl: WEBBLOX_BASE + 'engine/stub.js'
       };
 
-      var version = 'version-db62701aba0b4bcd';
+      var version = 'version-1731910c86384bae';
       window.__webbloxEngineVersion = version;
       localStorage.setItem('clientVersion_prod', JSON.stringify({
         clientVersionUpload: version,

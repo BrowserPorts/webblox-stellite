@@ -7,16 +7,17 @@ const path = require('path');
 const vm = require('vm');
 
 const PAGE = path.join(__dirname, '..', '..', '..', 'public', 'index.html');
+const PLAYER_PAGE = path.join(__dirname, '..', '..', '..', 'public', 'player.html');
 const START = 'const fetchWithoutSettings = window.fetch;';
 const END = 'const RENDER_SCALE_KEY';
 const SETTINGS_URL = 'https://clientsettingscdn.roblox.com/v2/settings/application/WebClientApp';
 const ENGINE = 'version-test';
 
-function pageCode() {
-  const html = fs.readFileSync(PAGE, 'utf8');
+function pageCode(file = PAGE) {
+  const html = fs.readFileSync(file, 'utf8');
   const start = html.indexOf(START);
   const end = html.indexOf(END, start);
-  assert.ok(start > 0 && end > start, 'the flag code is where the test expects it in public/index.html');
+  assert.ok(start > 0 && end > start, `the flag code is where the test expects it in ${path.basename(file)}`);
   return html.slice(start, end);
 }
 
@@ -24,7 +25,7 @@ function response(status, body) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
 
-function makePage({ search = '', files = {}, live = { applicationSettings: { LiveOnly: '1', Shared: 'live' } }, liveStatus = 200, storage = {} }) {
+function makePage({ file = PAGE, search = '', files = {}, live = { applicationSettings: { LiveOnly: '1', Shared: 'live' } }, liveStatus = 200, storage = {} }) {
   const store = new Map(Object.entries(storage));
   const requests = [];
   const logs = [];
@@ -62,7 +63,7 @@ function makePage({ search = '', files = {}, live = { applicationSettings: { Liv
     settingsFlags: () => ({ FromSettings: 'yes' }),
     loadSettings: () => ({}),
   };
-  vm.runInNewContext(pageCode(), sandbox);
+  vm.runInNewContext(pageCode(file), sandbox);
   return { window, store, requests, logs, fetchFlags: async url => (await window.fetch(url || SETTINGS_URL)).json() };
 }
 
@@ -147,4 +148,29 @@ test('other requests and channel buckets are handled correctly', async () => {
   assert.deepEqual(await (await page.window.fetch('/other.json')).json(), { untouched: true });
   const bucket = await page.fetchFlags(`${SETTINGS_URL}/bucket/zbeta`);
   assert.equal(bucket.applicationSettings.Shared, 'pinned');
+});
+
+test('both index.html and player.html intercept all five platform settings applications and ignore foreign hosts', async () => {
+  const apps = ['WebClientApp', 'MacWebClientApp', 'WindowsWebClientApp', 'AndroidWebClientApp', 'iOSWebClientApp'];
+  for (const file of [PAGE, PLAYER_PAGE]) {
+    for (const app of apps) {
+      const page = makePage({
+        file,
+        files: {
+          '/engine/PinnedFlags.json': pinned({ Shared: 'pinned' }),
+          '/engine/WebFlags.json': { applicationSettings: { Override: 'webblox' } },
+        },
+      });
+      const direct = await page.fetchFlags(`https://clientsettingscdn.roblox.com/v2/settings/application/${app}/bucket/prod?x=1`);
+      assert.equal(direct.applicationSettings.Shared, 'pinned');
+      assert.equal(direct.applicationSettings.Override, 'webblox');
+      assert.equal(page.window.__webbloxFlagSet.app, app);
+      assert.equal(page.requests.some(url => url.startsWith('https://')), false);
+      const proxied = await page.fetchFlags(`http://localhost:3000/webblox/__proxy__/https://clientsettingscdn.roblox.com/v2/settings/application/${app}`);
+      assert.equal(proxied.applicationSettings.Shared, 'pinned');
+    }
+    const foreign = makePage({ file, files: { '/engine/PinnedFlags.json': pinned({ Shared: 'pinned' }) } });
+    const res = await foreign.fetchFlags('https://evil.example/v2/settings/application/MacWebClientApp');
+    assert.equal(res.applicationSettings.Shared, 'live');
+  }
 });

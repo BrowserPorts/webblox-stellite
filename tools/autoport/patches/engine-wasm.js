@@ -1,17 +1,22 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { WasmModule } = require('../wasm/module');
 const { MemoryImage } = require('../wasm/image');
 const { FunctionFeatures, SharedTables } = require('../match/features');
 const { Matcher } = require('../match/matcher');
 const { PortContext, PortError, value } = require('../context');
 const { spliceSystemTheme, applyLightingGates } = require('../wasm/splice');
-const { seq, i32, call, load8, hole: v, encode, OPS, brIf } = require('../wasm/asm');
+const { seq, i32, get, call, load8, hole: v, encode, OPS, brIf, plain } = require('../wasm/asm');
 const HomeScreen = require('./home-screen');
 const RenderThreads = require('./render-threads');
 
-const { EQ, NE } = OPS;
+const { EQ, NE, AND } = OPS;
+const SHL = plain(0x74);
+const WEB_API_ENUM = 6;
+const OVERRIDES_DIR = path.join(__dirname, '..', 'overrides');
 const THEME_WORDS = 4;
 const THEME_REPLACED_SLOTS = [2, 3];
 const THEME_SIGNATURE = '127>127';
@@ -21,6 +26,16 @@ const MIN_NEIGHBOR_RATIO = 0.5;
 
 function sha(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function loadOverrides(oldSha, newSha) {
+  if (oldSha === newSha || !fs.existsSync(OVERRIDES_DIR)) return null;
+  for (const name of fs.readdirSync(OVERRIDES_DIR)) {
+    if (!name.endsWith('.json')) continue;
+    const data = JSON.parse(fs.readFileSync(path.join(OVERRIDES_DIR, name), 'utf8'));
+    if (data.oldSha256 === oldSha && data.newSha256 === newSha) return data;
+  }
+  return null;
 }
 
 function isExpected(error) {
@@ -98,20 +113,58 @@ function stringAddress(image, text) {
   return hits;
 }
 
+function portEnumLightingGates(ctx, constants, functions) {
+  const [shadowFunc, localFunc] = functions;
+  const webBit = 1 << WEB_API_ENUM;
+  const shadowPattern = (api, mask) => seq(i32(1), get(api), SHL, i32(mask), AND, brIf(1));
+  const shadow = ctx.site(`lighting gate function ${shadowFunc}`, () => shadowPattern(v('api'), v('mask')), { func: shadowFunc, label: 'the GraphicsAPI bitmask check' });
+  const apiLocal = value(shadow.bindings, 'api');
+  const mask = value(shadow.bindings, 'mask');
+  if (mask & webBit) throw new PortError(`lighting gate function ${shadowFunc} already enables GraphicsAPI ${WEB_API_ENUM} in mask ${mask}`);
+  const gates = [
+    { func: shadowFunc, from: encode(shadowPattern(apiLocal, mask)).toString('hex'), to: encode(shadowPattern(apiLocal, mask | webBit)).toString('hex') },
+  ];
+  const computeCheck = field => seq(load8(field), i32(1), NE, brIf(0));
+  const compute = ctx.site(`lighting gate function ${localFunc}`, () => computeCheck(v('capability')), { func: localFunc, oldFunc: constants.functions[1], label: 'the compute capability check', expect: { capability: constants.computeCapability } });
+  const capability = value(compute.bindings, 'capability');
+  gates.push({ func: localFunc, from: encode(computeCheck(capability)).toString('hex'), to: encode(seq(load8(capability), i32(1), EQ, brIf(0))).toString('hex') });
+  const apiCheck = apiMask => seq(i32(apiMask), AND, i32(2), EQ);
+  const api = ctx.site(`lighting gate function ${localFunc}`, () => apiCheck(v('apiMask')), { func: localFunc, label: 'the local-lights GraphicsAPI check' });
+  const apiMask = value(api.bindings, 'apiMask');
+  const patchedApiMask = apiMask & ~4;
+  if ((WEB_API_ENUM & patchedApiMask) !== 2) throw new PortError(`unexpected local-lights GraphicsAPI mask ${apiMask} in function ${localFunc}`);
+  gates.push({ func: localFunc, from: encode(apiCheck(apiMask)).toString('hex'), to: encode(apiCheck(patchedApiMask)).toString('hex') });
+  return {
+    gates,
+    constants: { mode: 'enum', functions, webApiEnum: WEB_API_ENUM, computeCapability: capability },
+  };
+}
+
 function portLightingGates(ctx, profile) {
   const constants = profile.gateConstants;
+  const functions = constants.functions.map(oldFunc => {
+    const target = ctx.mapFunction(oldFunc);
+    if (target === undefined || target < 0) throw new PortError(`no match for lighting gate function ${oldFunc}`);
+    return target;
+  });
+  if (constants.mode === 'enum' || functions.length === 2) {
+    // Check if the new engine uses the GraphicsAPI enum bitmask instead of shader-pack string comparison
+    try {
+      return portEnumLightingGates(ctx, constants, functions);
+    } catch (error) {
+      if (constants.mode === 'enum' || !(error instanceof PortError)) throw error;
+    }
+  }
   const image = ctx.matcher ? ctx.matcher.to.image : new MemoryImage(ctx.newModule);
   const web = stringAddress(image, constants.webPackName)[0];
   const vulkanHits = new Set(stringAddress(image, constants.vulkanName));
   const gates = [];
-  const functions = [];
   const flags = new Set();
   const allowlist = flag => seq(i32(flag), load8(0), i32(1), EQ);
   const callPrefix = address => Buffer.concat([encode(i32(address)), Buffer.from([CALL_OPCODE])]);
-  for (const oldFunc of constants.functions) {
-    const target = ctx.mapFunction(oldFunc);
-    if (target === undefined || target < 0) throw new PortError(`no match for lighting gate function ${oldFunc}`);
-    functions.push(target);
+  for (let i = 0; i < constants.functions.length; i++) {
+    const oldFunc = constants.functions[i];
+    const target = functions[i];
     const label = `lighting gate function ${target}`;
     const allow = ctx.site(label, () => allowlist(v('flag')), { func: target, oldFunc, label: 'the API allowlist check', expect: { flag: constants.apiAllowlistFlag } });
     const flag = value(allow.bindings, 'flag');
@@ -172,10 +225,12 @@ function doubtfulSymbols(evidence) {
 
 function portWasm({ oldPristine, newPristine, profile, homePlan, homeBodies, cache, log = () => {} }) {
   const identity = oldPristine.equals(newPristine);
+  const overrides = identity ? null : loadOverrides(sha(oldPristine), sha(newPristine));
+  if (overrides) log(`Loaded build overrides for ${overrides.toVersion}`);
   const oldModule = new WasmModule(oldPristine);
   const matcher = identity ? null : matchBuilds(oldPristine, newPristine, { cache, log });
   const pristineModule = identity ? oldModule : matcher.to.module;
-  const context = newModule => new PortContext({ oldModule, newModule, matcher, profile, identity });
+  const context = newModule => new PortContext({ oldModule, newModule, matcher, profile, identity, overrides });
   const base = context(pristineModule);
   const units = [];
   const failed = (id, title, required, error) => {
@@ -274,9 +329,9 @@ function portWasm({ oldPristine, newPristine, profile, homePlan, homeBodies, cac
       systemTheme,
       gateConstants: gates ? gates.constants : profile.gateConstants,
       lightingGates: gates ? gates.gates : null,
-      themeAddress: home.plan.dataBase + (systemTheme ? systemTheme.valueOffset : (profile.systemTheme ? profile.systemTheme.valueOffset : 0)),
+      themeAddress: systemTheme ? home.plan.dataBase + systemTheme.valueOffset : null,
     },
   };
 }
 
-module.exports = { portWasm, matchBuilds, portSystemTheme, portLightingGates, doubtfulSymbols, sha };
+module.exports = { portWasm, matchBuilds, portSystemTheme, portLightingGates, doubtfulSymbols, loadOverrides, sha };

@@ -140,7 +140,14 @@ class Generator {
 
   lightListEnd() {
     const { ctx } = this;
-    const limit = ctx.site('LIGHT_UPLOAD', () => seq(put(v('lights')), get(v('self')), load(v('limit')), tee(v('wanted')), get(v('list')), load(v('listEnd')), get(v('list')), load(v('listBegin')), SUB, i32(2), SHR_S, tee(v('have')), get(v('have')), get(v('wanted')), GT_U, SELECT, put(v('count')), loop(), get(v('index')), get(v('count')), GE_U, ifThen()), { label: 'the light loop head' });
+    const headPattern = (cmp) => seq(put(v('lights')), get(v('self')), load(v('limit')), tee(v('wanted')), get(v('list')), load(v('listEnd')), get(v('list')), load(v('listBegin')), SUB, i32(2), SHR_S, tee(v('have')), ...cmp, SELECT, put(v('count')), loop(), get(v('index')), get(v('count')), GE_U, ifThen());
+    let limit;
+    try {
+      limit = ctx.site('LIGHT_UPLOAD', () => headPattern([get(v('have')), get(v('wanted')), GT_U]), { label: 'the light loop head' });
+    } catch (error) {
+      if (!(error instanceof PortError)) throw error;
+      limit = ctx.site('LIGHT_UPLOAD', () => headPattern([get(v('wanted')), get(v('have')), LT_U]), { label: 'the light loop head' });
+    }
     const b = limit.bindings;
     const stride = ctx.site('LIGHT_UPLOAD', () => seq(get(value(b, 'lights')), get(value(b, 'index')), i32(v('stride')), MUL, ADD), { label: 'the light entry stride' });
     const terminator = seq(

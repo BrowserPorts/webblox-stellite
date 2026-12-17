@@ -200,7 +200,9 @@ const scenarios = {
     check('the heap start follows the data', wasm.homePlan.dataBase === map(plans.home.dataBase), `${wasm.homePlan.dataBase}`);
     check('the theme address follows the heap start', wasm.profile.themeAddress === wasm.homePlan.dataBase + plans.profile.systemTheme.valueOffset);
     check('the theme vtable address is right', wasm.profile.systemTheme.vtableAddress === map(plans.profile.systemTheme.vtableAddress), `${wasm.profile.systemTheme.vtableAddress} and the truth is ${map(plans.profile.systemTheme.vtableAddress)}`);
-    check('the allowlist flag address is right', wasm.profile.gateConstants.apiAllowlistFlag === map(plans.profile.gateConstants.apiAllowlistFlag));
+    if (plans.profile.gateConstants.mode !== 'enum') {
+      check('the allowlist flag address is right', wasm.profile.gateConstants.apiAllowlistFlag === map(plans.profile.gateConstants.apiAllowlistFlag));
+    }
     check('the batch vector addresses are right', JSON.stringify(wasm.profile.wasm.constants.BATCH_VECTOR) === JSON.stringify(plans.profile.wasm.constants.BATCH_VECTOR.map(map)), JSON.stringify(wasm.profile.wasm.constants.BATCH_VECTOR));
     const parseBodies = require('../patches/home-screen').parseBodies;
     const before = parseBodies(plans.bodies).bodies;

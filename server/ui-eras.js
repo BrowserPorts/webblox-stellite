@@ -4,6 +4,7 @@ const path = require('path');
 const zlib = require('zlib');
 const { BASE, ENGINE_DIR, ENGINE_URL } = require('./config');
 const { blake2b } = require('../tools/blake2b');
+const { parseManifestBuffer, formatManifestBuffer } = require('../tools/fsindex');
 
 const COOKIE = /(?:^|;\s*)webblox_ui_era=([a-z0-9-]+)/;
 const ERA_DIR = path.join(BASE, 'tools', 'ui-eras');
@@ -279,7 +280,7 @@ function eraMetadata(req, metadata) {
   const key = `${modelSize}:${flagsSize}:${overlay.size}:${metadata.tag}`;
   const cached = eraTables.get(era);
   if (cached?.key === key) return cached.table;
-  const list = JSON.parse(metadata.body);
+  const { kind, list } = parseManifestBuffer(metadata.body);
   const entry = list.find(item => /\/ExtraContent\/models\/InExperience\/InExperience\.rbxm$/i.test(item.path || ''));
   if (entry) entry.size = modelSize;
   const flagsEntry = list.find(item => /\/WebFlags\.json$/i.test(item.path || ''));
@@ -291,8 +292,9 @@ function eraMetadata(req, metadata) {
     if (item) item.size = size;
     else list.push({ path: `/${path.relative(overlayRoot(era), full).split(path.sep).join('/')}`, size });
   }
-  const body = Buffer.from(JSON.stringify(list));
+  const body = formatManifestBuffer(list, kind);
   const table = {
+    kind,
     body,
     gzip: zlib.gzipSync(body, { level: 6 }),
     tag: `${metadata.tag}-${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 10)}`,

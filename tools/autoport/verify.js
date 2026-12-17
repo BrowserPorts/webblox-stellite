@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { readModuleScripts } = require('./luau/rbxm');
+const { readManifest } = require('../fsindex');
 
 function isObject(value) {
   return value !== null && typeof value === 'object';
@@ -111,7 +112,7 @@ function wgslEquivalent(a, b) {
 }
 
 function metadataEquivalent(a, b, allowed) {
-  const read = file => new Map(JSON.parse(fs.readFileSync(file, 'utf8')).map(entry => [entry.path, entry.size]));
+  const read = file => new Map(readManifest(file).list.map(entry => [entry.path, entry.size]));
   const left = read(a);
   const right = read(b);
   if (left.size !== right.size) return false;

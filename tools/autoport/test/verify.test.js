@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { deepDifferences, compareTrees, wgslEquivalent, metadataEquivalent } = require('../verify');
+const { parseFsIndex, formatFsIndex } = require('../../fsindex');
 const { replaceOnce, indexHtmlFor, MatchCache, ownedFiles } = require('../pipeline');
 const { renderReport, printSummary } = require('../report');
 const L = require('../luau/bytecode');
@@ -69,6 +70,21 @@ test('metadata may differ only in the sizes of explained files', () => {
     fs.rmSync(a, { recursive: true, force: true });
     fs.rmSync(b, { recursive: true, force: true });
   }
+});
+
+test('fsindex parses, deduplicates and round-trips cleanly', () => {
+  const sample = 'rbxfsindex 1\n0\t/content/a.png\t10\n9\tsub/b.txt\t20\n';
+  const parsed = parseFsIndex(sample);
+  assert.deepEqual(parsed, [
+    { path: '/content/a.png', size: 10 },
+    { path: '/content/sub/b.txt', size: 20 },
+  ]);
+  assert.equal(formatFsIndex(parsed).toString('utf8'), sample);
+  const deduped = formatFsIndex([
+    { path: '/content/a.png', size: 10 },
+    { path: '/content/a.png', size: 42 },
+  ]);
+  assert.equal(deduped.toString('utf8'), 'rbxfsindex 1\n0\t/content/a.png\t42\n');
 });
 
 test('replaceOnce refuses zero or several matches', () => {

@@ -77,7 +77,7 @@ async function boot({ base, env = {}, query = 'launcher=roblox', flagSet = null,
     if (flagSet) {
       const body = Buffer.from(JSON.stringify(flagSet)).toString('base64');
       tab.on('Fetch.requestPaused', params => {
-        tab.send('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Cache-Control', value: 'no-store' }], body });
+        tab.send('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Cache-Control', value: 'no-store' }], body }).catch(() => {});
       });
       await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/engine/PinnedFlags.json*' }] });
     }

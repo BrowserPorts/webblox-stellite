@@ -359,12 +359,21 @@ game:GetService("ScriptContext"):AddCoreScriptLocal(${luaString(slot)}, parent)
 `;
 }
 
+function liveBytecodeVersion() {
+  try {
+    const profile = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'backport', 'profile.json'), 'utf8'));
+    if (profile.bytecodeVersion) return profile.bytecodeVersion;
+  } catch {}
+  return undefined;
+}
+
 function compile(source) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-era-'));
   const file = path.join(scratch, 'prelude.luau');
   fs.writeFileSync(file, source);
   try {
-    return encodeForRoblox(execFileSync('luau-compile', ['--binary', '-O1', '-g1', `--fflags=${COMPILE_FLAGS.join(',')}`, file], { maxBuffer: 2 ** 28 }));
+    const args = ['--binary', '-O1', '-g1', ...(COMPILE_FLAGS.length ? [`--fflags=${COMPILE_FLAGS.join(',')}`] : []), file];
+    return encodeForRoblox(execFileSync('luau-compile', args, { maxBuffer: 2 ** 28 }), liveBytecodeVersion());
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

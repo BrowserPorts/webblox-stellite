@@ -4,13 +4,17 @@ const crypto = require('crypto');
 const { uleb, sleb, readInstruction, bodyStart, KIND, SECTION } = require('../wasm/module');
 const { wasmSections, vecEntries, readLeb, codeBodies, spliceBackport } = require('../wasm/splice');
 const { MemoryImage } = require('../wasm/image');
-const { encode, seq, i32, call, store8, hole: v, findAll } = require('../wasm/asm');
+const { encode, seq, i32, get, tee, call, store8, globalGet, globalSet, block, tryTable, end, ret, unreachable, throwRef, raw, OPS, hole: v, findAll } = require('../wasm/asm');
 const { PortError, value } = require('../context');
 const { HOW, HOW_NAMES } = require('../match/matcher');
+
+const { ADD, SUB } = OPS;
+const EXNREF = -23;
 
 const MAIN_EXIT_TEXT = '[LIFECYCLE] no startup place id; exiting\n';
 const ASYNC_JS_IMPORT = 'emscripten_asm_const_async_on_main_thread';
 const NOP = 0x01;
+const DROP = 0x1a;
 const LOCAL_GET = 0x20;
 const LOCAL_SET = 0x21;
 const LOCAL_TEE = 0x22;
@@ -65,6 +69,82 @@ class HomeScreenPort {
     this.oldFunctionEnd = this.oldModule.functionCount;
     this.newFunctionEnd = this.module.functionCount;
     this.strings = new Map();
+    this.overrides = ctx.identity ? null : (ctx.overrides || null);
+    this.syntheticIndices = new Map();
+    this.syntheticSpecs = [];
+    this.trampolineIndices = new Map();
+    this.usedWrappers = new Set();
+    this.usedDropBeforeCalls = new Set();
+    this.needZeroPad = false;
+    this.zeroPadAddress = null;
+    this.initSyntheticFunctions();
+  }
+
+  buildStructPadTrampoline(spec) {
+    const { argCount, padArgIndex, copyBytes, allocBytes, targetTypeKey } = spec;
+    if (!Number.isInteger(allocBytes) || allocBytes <= 0 || allocBytes % 16 !== 0) {
+      throw new PortError(`structPadTrampoline: allocBytes (${allocBytes}) must be a positive multiple of 16`);
+    }
+    if (!Number.isInteger(copyBytes) || copyBytes <= 0 || copyBytes > allocBytes) {
+      throw new PortError(`structPadTrampoline: copyBytes (${copyBytes}) must be between 1 and allocBytes (${allocBytes})`);
+    }
+    if (!targetTypeKey || !targetTypeKey.endsWith('>')) {
+      throw new PortError(`structPadTrampoline: targetTypeKey (${targetTypeKey}) must be a void function type`);
+    }
+    const wrapperTypeKey = `${Array(argCount + 1).fill(127).join(',')}>`;
+    const wrapperTypeIndex = this.module.typeIndexByKey.get(wrapperTypeKey);
+    const targetTypeIndex = this.module.typeIndexByKey.get(targetTypeKey);
+    if (wrapperTypeIndex === undefined || targetTypeIndex === undefined) return null;
+    const sp = argCount + 1;
+    const callArgs = [];
+    for (let i = 0; i < argCount; i++) callArgs.push(...get(i === padArgIndex ? sp : i));
+    const code = seq(
+      globalGet(0), i32(allocBytes), SUB, tee(sp), globalSet(0),
+      get(sp), i32(0), i32(allocBytes), raw([0xfc, 0x0b, 0x00]),
+      get(sp), get(padArgIndex), i32(copyBytes), raw([0xfc, 0x0a, 0x00, 0x00]),
+      block(EXNREF),
+      tryTable(-64, [{ kind: 3, label: 0 }]),
+      callArgs,
+      get(argCount),
+      raw(Buffer.concat([Buffer.from([0x11]), uleb(targetTypeIndex), Buffer.from([0x00])])),
+      get(sp), i32(allocBytes), ADD, globalSet(0), ret,
+      end, unreachable, end,
+      get(sp), i32(allocBytes), ADD, globalSet(0), throwRef, end,
+    );
+    const body = Buffer.concat([uleb(1), uleb(1), Buffer.from([0x7f]), encode(code)]);
+    return { typeIndex: wrapperTypeIndex, body };
+  }
+
+  initSyntheticFunctions() {
+    const defs = this.overrides && this.overrides.syntheticFunctions;
+    const trampolines = this.overrides && this.overrides.structPadTrampolines;
+    if (!defs && !trampolines) return;
+    const existingAppended = this.plan.order.filter(target => target >= this.oldFunctionEnd).length;
+    if (defs) {
+      for (const [oldFuncKey, spec] of Object.entries(defs)) {
+        const oldFunc = Number(oldFuncKey);
+        const typeIndex = this.module.typeIndexByKey.get(spec.typeKey);
+        if (typeIndex === undefined) {
+          this.problem('type', { key: spec.typeKey, where: `synthetic function for ${oldFunc}` });
+          continue;
+        }
+        const newIndex = this.newFunctionEnd + existingAppended + this.syntheticSpecs.length;
+        this.syntheticIndices.set(oldFunc, newIndex);
+        this.syntheticSpecs.push({ oldFunc, newIndex, typeIndex, body: Buffer.from(spec.bodyHex, 'hex') });
+      }
+    }
+    if (trampolines) {
+      for (const [name, spec] of Object.entries(trampolines)) {
+        const built = this.buildStructPadTrampoline(spec);
+        if (!built) {
+          this.problem('type', { key: spec.targetTypeKey, where: `struct pad trampoline ${name}` });
+          continue;
+        }
+        const newIndex = this.newFunctionEnd + existingAppended + this.syntheticSpecs.length;
+        this.trampolineIndices.set(name, newIndex);
+        this.syntheticSpecs.push({ name, newIndex, typeIndex: built.typeIndex, body: built.body });
+      }
+    }
   }
 
   tableEnd(module) {
@@ -89,6 +169,7 @@ class HomeScreenPort {
   }
 
   mapFunction(oldFunc, where) {
+    if (this.syntheticIndices.has(oldFunc)) return this.syntheticIndices.get(oldFunc);
     if (oldFunc >= this.oldFunctionEnd) return this.newFunctionEnd + (oldFunc - this.oldFunctionEnd);
     if (oldFunc < this.oldModule.importCount) {
       const name = this.oldModule.functionImports[oldFunc].name;
@@ -97,6 +178,8 @@ class HomeScreenPort {
       return index === undefined ? 0 : index;
     }
     if (this.ctx.identity) return oldFunc;
+    const manual = this.overrides?.functions?.[String(oldFunc)];
+    if (manual !== undefined) return manual;
     const target = this.ctx.matcher.map[oldFunc];
     if (target < 0) {
       const inferred = this.ctx.inferFunction(oldFunc);
@@ -178,6 +261,11 @@ class HomeScreenPort {
   }
 
   mapAddress(address, where) {
+    const manual = this.overrides && this.overrides.addresses && this.overrides.addresses[String(address)];
+    if (manual === 'zeroByte') {
+      this.needZeroPad = true;
+      return { pendingZeroPad: true, offset: 0 };
+    }
     const resolved = this.ctx.resolveAddress(address);
     if (!resolved) {
       this.problem('address', { old: address, where });
@@ -268,11 +356,26 @@ class HomeScreenPort {
     return receivers;
   }
 
+  prependI32Locals(header, count) {
+    const [groups, start] = readLeb(header, 0);
+    return Buffer.concat([uleb(groups + 1), uleb(count), Buffer.from([0x7f]), header.subarray(start)]);
+  }
+
+  encodeMemarg(instruction, offset) {
+    if (instruction.align & 0x40) throw new PortError('multi-memory memarg relocation is not supported');
+    const prefix = instruction.op >= 0xfc ? Buffer.concat([Buffer.from([instruction.op]), uleb(instruction.sub)]) : Buffer.from([instruction.op]);
+    return Buffer.concat([prefix, uleb(instruction.align), uleb(offset)]);
+  }
+
   translateBody(index) {
     const { bytes } = this.parsed.bodies[index];
     const relocations = new Map(this.plan.relocations.bodies[index]);
+    const adapter = this.overrides && this.overrides.bodySignatureAdapters && this.overrides.bodySignatureAdapters[String(index)];
+    const offsetPatches = new Map(((this.overrides && this.overrides.bodyOffsetPatches && this.overrides.bodyOffsetPatches[String(index)]) || []).map(([pos, from, to]) => [pos, [from, to]]));
+    const dropBeforeCalls = (this.overrides && this.overrides.dropBeforeCalls) || {};
     const code = bodyStart(bytes, 0);
-    const parts = [bytes.subarray(0, code)];
+    const header = adapter && adapter.prependI32Locals ? this.prependI32Locals(bytes.subarray(0, code), adapter.prependI32Locals) : bytes.subarray(0, code);
+    const parts = [header];
     const list = [];
     for (let at = code; at < bytes.length;) {
       const decoded = {};
@@ -283,6 +386,8 @@ class HomeScreenPort {
     const receivers = this.receiversOf(list);
     let at = code;
     let position = 0;
+    let inserted = 0;
+    const nextRelocations = [];
     const where = `backport function ${index}`;
     const instruction = {};
     while (at < bytes.length) {
@@ -294,13 +399,42 @@ class HomeScreenPort {
       const next = list[position + 1];
       const vptr = list[position - 1];
       const receiver = list[position - 2];
-      if (op === I32_LOAD && next && next.op === 0x11 && vptr && vptr.op === I32_LOAD && vptr.a === 0 && receiver && receiver.op === LOCAL_GET && receivers.has(receiver.a)) {
+      const offsetPatch = offsetPatches.get(position);
+      if (relocations.has(position)) nextRelocations.push([position + inserted, relocations.get(position)]);
+      if (offsetPatch) {
+        const [expected, nextOffset] = offsetPatch;
+        if (instruction.kind === KIND.MEMARG) {
+          if (instruction.a !== expected) throw new PortError(`${where} at ${position}: expected memarg offset ${expected}, found ${instruction.a}`);
+          parts.push(this.encodeMemarg(instruction, nextOffset));
+        } else if (op === I32_CONST) {
+          if (instruction.a !== expected) throw new PortError(`${where} at ${position}: expected i32.const ${expected}, found ${instruction.a}`);
+          parts.push(Buffer.from([I32_CONST]), sleb(nextOffset));
+        } else {
+          throw new PortError(`${where} at ${position}: unexpected instruction 0x${op.toString(16)} for offset patch`);
+        }
+        offsetPatches.delete(position);
+      } else if (op === I32_LOAD && next && next.op === 0x11 && vptr && vptr.op === I32_LOAD && vptr.a === 0 && receiver && receiver.op === LOCAL_GET && receivers.has(receiver.a)) {
         const offset = this.translateVtableOffset(receivers.get(receiver.a), instruction.a, where);
         parts.push(Buffer.from([op]), uleb(instruction.align), uleb(offset));
       } else if (op === 0x10 || op === 0x12) {
+        const drops = op === 0x10 ? (dropBeforeCalls[String(instruction.a)] || 0) : 0;
+        if (drops) {
+          this.usedDropBeforeCalls.add(String(instruction.a));
+          parts.push(Buffer.alloc(drops, DROP));
+          inserted += drops;
+        }
         parts.push(Buffer.from([op]), uleb(this.mapFunction(instruction.a, where)));
       } else if (op === 0x11 || op === 0x13) {
-        parts.push(Buffer.from([op]), uleb(this.mapType(instruction.a, where)), uleb(instruction.b));
+        const wrapperKey = `${index}:${position}`;
+        const wrapperName = op === 0x11 && this.overrides?.indirectWrappers?.[wrapperKey];
+        if (wrapperName) {
+          const wrapperIdx = this.trampolineIndices.get(wrapperName);
+          if (wrapperIdx === undefined) throw new PortError(`${where} at ${position}: unknown trampoline ${wrapperName}`);
+          this.usedWrappers.add(wrapperKey);
+          parts.push(Buffer.from([0x10]), uleb(wrapperIdx));
+        } else {
+          parts.push(Buffer.from([op]), uleb(this.mapType(instruction.a, where)), uleb(instruction.b));
+        }
       } else if (instruction.kind === KIND.BLOCK || instruction.kind === KIND.TRY_TABLE) {
         if (instruction.a >= 0) {
           parts.push(Buffer.from([op]), sleb(this.mapType(instruction.a, where)));
@@ -310,7 +444,7 @@ class HomeScreenPort {
         }
       } else if (op === 0x41 && relocations.has(position)) {
         const translated = this.translateConstant(instruction.a, relocations.get(position), where);
-        if (translated && translated.pendingString !== undefined) parts.push({ pending: translated });
+        if (translated && (translated.pendingString !== undefined || translated.pendingZeroPad)) parts.push({ pending: translated });
         else parts.push(Buffer.from([0x41]), sleb(translated));
       } else if (instruction.kind === KIND.GLOBAL && instruction.a !== 0) {
         this.problem('global', { index: instruction.a, where });
@@ -322,7 +456,8 @@ class HomeScreenPort {
       }
       position++;
     }
-    return parts;
+    if (offsetPatches.size) throw new PortError(`${where}: ${offsetPatches.size} offset patch(es) were past the end of the function`);
+    return { parts, relocations: nextRelocations };
   }
 
   blockTypeSize(bytes, at) {
@@ -338,6 +473,16 @@ class HomeScreenPort {
     }
     const parts = [blob];
     let size = blob.length;
+    if (this.needZeroPad) {
+      const pad = (8 - ((this.heapBase + size) % 8)) % 8;
+      if (pad) {
+        parts.push(Buffer.alloc(pad));
+        size += pad;
+      }
+      this.zeroPadAddress = this.heapBase + size;
+      parts.push(Buffer.alloc(8));
+      size += 8;
+    }
     for (const text of this.extraStrings.keys()) {
       const bytes = Buffer.from(`${text}\0`, 'latin1');
       this.extraStrings.set(text, this.heapBase + size);
@@ -351,7 +496,7 @@ class HomeScreenPort {
 
   mainPatch() {
     const { ctx, plan, module } = this;
-    const main = ctx.identity ? plan.mainIndex : ctx.matcher.map[plan.mainIndex];
+    const main = ctx.mapFunction(plan.mainIndex);
     if (main === undefined || main < 0) throw new PortError('no match for main');
     const messages = this.newImage.findString(MAIN_EXIT_TEXT);
     const decoded = module.decode(main);
@@ -377,7 +522,8 @@ class HomeScreenPort {
     const count = this.parsed.bodies.length;
     const order = plan.order.map((target, index) => {
       if (target >= this.oldFunctionEnd) return this.newFunctionEnd + (target - this.oldFunctionEnd);
-      let mapped = this.ctx.identity ? target : this.ctx.matcher.map[target];
+      const manual = this.overrides?.functions?.[String(target)];
+      let mapped = manual !== undefined ? manual : (this.ctx.identity ? target : this.ctx.matcher.map[target]);
       if ((mapped === undefined || mapped < 0) && !this.ctx.identity) {
         const inferred = this.ctx.inferFunction(target);
         if (inferred) {
@@ -391,22 +537,67 @@ class HomeScreenPort {
       }
       return mapped;
     });
-    this.homeIndex = order[count - 1];
+    const homeBodyIndex = plan.homeBodyIndex !== undefined ? plan.homeBodyIndex : count - 1;
+    this.homeIndex = order[homeBodyIndex];
     const translated = [];
-    for (let index = 0; index < count; index++) translated.push(this.translateBody(index));
+    const nextBodyRelocations = [];
+    for (let index = 0; index < count; index++) {
+      const result = this.translateBody(index);
+      translated.push(result.parts);
+      nextBodyRelocations.push(result.relocations);
+    }
     const blob = this.buildBlob();
+    if (this.overrides?.indirectWrappers) {
+      for (const key of Object.keys(this.overrides.indirectWrappers)) {
+        if (!this.usedWrappers.has(key)) throw new PortError(`override indirectWrappers[${key}] did not match any call_indirect site`);
+      }
+    }
+    if (this.overrides?.dropBeforeCalls) {
+      for (const key of Object.keys(this.overrides.dropBeforeCalls)) {
+        if (!this.usedDropBeforeCalls.has(key)) throw new PortError(`override dropBeforeCalls[${key}] did not match any call site`);
+      }
+    }
     const tableAdd = plan.tableAdd.map(func => (func >= this.oldFunctionEnd ? this.newFunctionEnd + (func - this.oldFunctionEnd) : this.mapFunction(func, 'table entry')));
     if (this.problems.length) return { ok: false, problems: this.problems, warnings: this.warnings };
     const bodies = translated.map(parts => Buffer.concat(parts.map(part => {
       if (!part.pending) return part;
+      if (part.pending.pendingZeroPad) return Buffer.concat([Buffer.from([0x41]), sleb(this.zeroPadAddress + part.pending.offset)]);
       return Buffer.concat([Buffer.from([0x41]), sleb(this.strings.get(part.pending.pendingString) + part.pending.offset)]);
     })));
-    const types = this.parsed.bodies.map(({ type }) => this.mapType(type, 'backport function type'));
+    const types = this.parsed.bodies.map(({ type }, index) => {
+      const adapter = this.overrides && this.overrides.bodySignatureAdapters && this.overrides.bodySignatureAdapters[String(index)];
+      if (adapter && adapter.targetTypeKey) {
+        const adapted = this.module.typeIndexByKey.get(adapter.targetTypeKey);
+        if (adapted === undefined) {
+          this.problem('type', { key: adapter.targetTypeKey, where: `adapted backport function ${index}` });
+          return 0;
+        }
+        return adapted;
+      }
+      return this.mapType(type, 'backport function type');
+    });
+    for (let index = 0; index < count; index++) {
+      const target = order[index];
+      if (target >= 0 && target < this.newFunctionEnd) {
+        const targetType = this.module.typeOf(target);
+        if (types[index] !== targetType) {
+          this.problem('signature', { index, target, bodyType: this.module.types[types[index]].key, targetType: this.module.types[targetType].key });
+        }
+      }
+    }
+    const finalOrder = [...order];
+    for (const synth of this.syntheticSpecs) {
+      finalOrder.push(synth.newIndex);
+      bodies.push(synth.body);
+      types.push(synth.typeIndex);
+      nextBodyRelocations.push([]);
+    }
     if (this.problems.length) return { ok: false, problems: this.problems, warnings: this.warnings };
+    const totalCount = bodies.length;
     const typeSection = module.section(SECTION.TYPE);
     const typeBytes = module.buffer.subarray(typeSection.start, typeSection.end);
-    const functionSection = Buffer.concat([uleb(count), ...types.map(encodeType)]);
-    const codeSection = Buffer.concat([uleb(count), ...bodies.flatMap(body => [uleb(body.length), body])]);
+    const functionSection = Buffer.concat([uleb(totalCount), ...types.map(encodeType)]);
+    const codeSection = Buffer.concat([uleb(totalCount), ...bodies.flatMap(body => [uleb(body.length), body])]);
     const section = (id, body) => Buffer.concat([Buffer.from([id]), uleb(body.length), body]);
     const bodiesBin = Buffer.concat([module.buffer.subarray(0, 8), section(SECTION.TYPE, typeBytes), section(SECTION.FUNCTION, functionSection), section(SECTION.CODE, codeSection)]);
     const main = this.mainPatch();
@@ -414,13 +605,15 @@ class HomeScreenPort {
       ...plan,
       sourceSha256: sha(module.buffer),
       imports: module.importCount,
-      order,
+      order: finalOrder,
       tableAdd: [...tableAdd, ...this.extraTable],
       dataBase: this.heapBase,
       dataHex: blob.toString('hex'),
       mainIndex: main.main,
       mainPatternHex: main.patternHex,
       mainReplacementHex: main.replacementHex,
+      ...(this.syntheticSpecs.length ? { homeBodyIndex } : {}),
+      relocations: { ...plan.relocations, bodies: nextBodyRelocations },
     };
     const result = spliceBackport(module.buffer, bodiesBin, nextPlan);
     nextPlan.patchedSha256 = sha(result);

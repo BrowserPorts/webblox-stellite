@@ -72,7 +72,10 @@ function spliceBackport(src, bodiesWasm, plan) {
   const replace = new Map();
   const appendBodies = [];
   const appendTypes = [];
+  const seenTargets = new Set();
   plan.order.forEach((idx, n) => {
+    if (seenTargets.has(idx)) throw new Error(`spliceBackport: duplicate target function ${idx} in plan.order`);
+    seenTargets.add(idx);
     if (idx < plan.imports + defined) replace.set(idx - plan.imports, portedBodies[n]);
     else {
       appendBodies.push(portedBodies[n]);
