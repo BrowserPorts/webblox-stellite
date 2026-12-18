@@ -119,9 +119,10 @@
   <script>
     window._tl=[];
     (function(){
+      const maxLog=new URLSearchParams(location.search).has('debug')?4000:200;
       const keep=/transport|relay|connect|channel|raknet|join|flags|webflags|selectedtransport|whip|webrtc|local-relay|ch\d|gamejoin|failure|disconnect|kick|netstack|rbxtransport|forward|status|httpresponse|cors|wasm-timing|loadingscreen/i;
       ['log','warn','error'].forEach(l=>{const o=console[l];console[l]=function(...a){
-        if(window._tl.length<4000){
+        if(window._tl.length<maxLog){
           let m='';
           try{for(let i=0;i<a.length;i++){const x=a[i];m+=(typeof x==='string'?x:String(x))+' ';}}catch{}
           if(keep.test(m)) window._tl.push('['+l+'] '+m);
@@ -344,6 +345,22 @@
       }, STABLE_MS);
     })();
 
+    const detectMemoryTier = () => {
+      const param = new URLSearchParams(location.search).get('st_mem');
+      if (param === 'critical' || param === 'constrained' || param === 'standard') return param;
+      try {
+        const saved = localStorage.getItem('stellite.memTier');
+        if (saved === 'critical' || saved === 'constrained' || saved === 'standard') return saved;
+      } catch (e) {}
+      const dm = navigator.deviceMemory;
+      const isCrOS = /\bCrOS\b/.test(navigator.userAgent || '');
+      const hc = navigator.hardwareConcurrency || 4;
+      if (dm !== undefined && dm <= 2) return 'critical';
+      if (isCrOS && dm !== undefined && dm <= 4 && hc <= 2) return 'critical';
+      if ((dm !== undefined && dm <= 4) || isCrOS) return 'constrained';
+      return dm === undefined ? 'unknown' : 'standard';
+    };
+    const MEMORY_TIER = detectMemoryTier();
     const SETTINGS_KEY = 'webblox.settings';
     const SETTINGS_VERSION = 2;
     const DEFAULT_SETTINGS = { v: SETTINGS_VERSION, fps: 60, resolution: 100, mesh: -1, msaa: '1', grass: true, ui: 'sharp', distance: 0, quality: -1, renderer: 'webgpu', fullbright: false };
@@ -378,16 +395,30 @@
     const loadSettings = () => {
       let stored = {};
       try { stored = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) {}
-      if (Object.keys(stored).length) stored = migrateSettings(stored);
-      const settings = { ...DEFAULT_SETTINGS };
-      for (const key of Object.keys(settings)) {
-        if (typeof stored[key] === typeof settings[key]) settings[key] = stored[key];
+      const hasStored = Object.keys(stored).length > 0;
+      if (hasStored) stored = migrateSettings(stored);
+      const base = !hasStored && (MEMORY_TIER === 'critical' || MEMORY_TIER === 'constrained')
+        ? { ...DEFAULT_SETTINGS, ...PERFORMANCE_PRESET }
+        : { ...DEFAULT_SETTINGS };
+      for (const key of Object.keys(base)) {
+        if (typeof stored[key] === typeof base[key]) base[key] = stored[key];
       }
-      return settings;
+      return base;
     };
     const settingsFlags = settings => {
       const flags = {};
       flags.FIntRenderForceVideoMemorySize = String(Math.min(2147483647, Math.round((navigator.deviceMemory || 4) * 268435456)));
+      if (MEMORY_TIER === 'critical') {
+        flags.FIntWasmMemoryPages = '12288';
+        flags.FIntMaxCloudAssetDimension = '512';
+        flags.DFIntNumConcurrentBatchWorkflowsPerAssetProviderInstance = '4';
+        flags.DFFlagAlwaysSkipDiskCache = 'False';
+      } else if (MEMORY_TIER === 'constrained') {
+        flags.FIntWasmMemoryPages = '16384';
+        flags.FIntMaxCloudAssetDimension = '1024';
+        flags.DFIntNumConcurrentBatchWorkflowsPerAssetProviderInstance = '4';
+        flags.DFFlagAlwaysSkipDiskCache = 'False';
+      }
       Object.assign(flags, VIEW_DISTANCE_FLAGS[settings.distance] || {});
       if (settings.resolution > 0 && settings.resolution < 100) {
         const dpr = (window.devicePixelRatio || 1) * interfaceScale(settings);

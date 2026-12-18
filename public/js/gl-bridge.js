@@ -951,11 +951,27 @@
       },
       bufferData: (target, sizeOrData, usage, srcOffset, length) => {
         const bytes = typeof sizeOrData === 'number' ? null : bridge.bytesOf(sizeOrData, srcOffset, length);
+        if (bytes && !(bytes.buffer instanceof SharedArrayBuffer) && bytes.length > DIRECT_BYTES) {
+          bridge.blob(OP.BUFFER_DATA, [target, usage, bytes.length], null);
+          for (let done = 0; done < bytes.length; done += DIRECT_BYTES) {
+            const part = Math.min(bytes.length - done, DIRECT_BYTES);
+            bridge.blob(OP.BUFFER_SUB, [target, done], bytes.subarray(done, done + part));
+          }
+          return;
+        }
         bridge.blob(OP.BUFFER_DATA, [target, usage, bytes ? bytes.length : sizeOrData], bytes);
       },
       bufferSubData: (target, offset, data, srcOffset, length) => {
         const bytes = bridge.bytesOf(data, srcOffset, length);
-        if (bytes) bridge.blob(OP.BUFFER_SUB, [target, offset], bytes);
+        if (!bytes) return;
+        if (!(bytes.buffer instanceof SharedArrayBuffer) && bytes.length > DIRECT_BYTES) {
+          for (let done = 0; done < bytes.length; done += DIRECT_BYTES) {
+            const part = Math.min(bytes.length - done, DIRECT_BYTES);
+            bridge.blob(OP.BUFFER_SUB, [target, offset + done], bytes.subarray(done, done + part));
+          }
+          return;
+        }
+        bridge.blob(OP.BUFFER_SUB, [target, offset], bytes);
       },
       clearBufferfv: (buffer, drawbuffer, values, offset) => {
         const at = offset || 0;
@@ -1111,7 +1127,11 @@
         if (event.data.type === 'ready') resolve(event.data.limits);
         else if (event.data.type === 'failure') reject(new Error(event.data.reason));
       };
-      worker.postMessage({ type: 'init', ring, sideRing, canvas: offscreen, starWidth: window.__webbloxStarWidth, fullbright: window.__webbloxFullbright }, [offscreen]);
+      const memParam = new URLSearchParams(location.search).get('st_mem');
+      const lowRam = memParam === 'critical' || memParam === 'constrained'
+        || (navigator.deviceMemory !== undefined && navigator.deviceMemory <= 4)
+        || /\bCrOS\b/.test(navigator.userAgent || '');
+      worker.postMessage({ type: 'init', ring, sideRing, canvas: offscreen, starWidth: window.__webbloxStarWidth, fullbright: window.__webbloxFullbright, lowRam }, [offscreen]);
     });
     const bridge = new Bridge(canvas, ring, worker, limits, probe);
     const recorderModule = new WebAssembly.Module(buildRecorder());

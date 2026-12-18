@@ -351,6 +351,11 @@
       "console.log(\"[WebView JS] Setting iframe src to:\",s),b.src=s",
       "console.log(\"[WebView JS] Setting iframe src to:\",s),b.src=window.__webbloxWebViewUrl?window.__webbloxWebViewUrl(s):s",
       1
+    ],
+    [
+      "initMainThread(){for(var e=8;e--;)P.allocateUnusedWorker();",
+      "initMainThread(){var _pm=typeof location<\"u\"?new URLSearchParams(location.search).get(\"st_mem\"):null,_pl=_pm===\"critical\"||_pm===\"constrained\"||(typeof navigator<\"u\"&&((navigator.deviceMemory!==void 0&&navigator.deviceMemory<=4)||/\\bCrOS\\b/.test(navigator.userAgent||\"\")));for(var e=_pl?Math.min(4,Math.max(2,(typeof navigator<\"u\"&&navigator.hardwareConcurrency)||4)):8;e--;)P.allocateUnusedWorker();",
+      1
     ]
   ],
   "requiredFlags": {

@@ -402,6 +402,7 @@ importScripts('gl-ops.js', 'gl-webgpu-key.js', 'fullbright.js', 'gl-webgpu.js', 
   const init = async message => {
     self.__webbloxStarWidth = message.starWidth;
     self.__webbloxFullbright = message.fullbright;
+    self.__webbloxLowRam = Boolean(message.lowRam);
     self.__webgpuOnFailure = reason => postMessage({ type: 'failure', reason: String(reason && reason.message || reason) });
     ringBuffer = message.ring.buffer;
     i32 = new Int32Array(ringBuffer);

@@ -1,8 +1,21 @@
 (() => {
   'use strict';
 
-  const RING_BYTES = 32 * 1024 * 1024;
-  const ARENA_BYTES = 32 * 1024 * 1024;
+  const DEFAULT_RING_BYTES = 32 * 1024 * 1024;
+  const DEFAULT_ARENA_BYTES = 32 * 1024 * 1024;
+  const LOW_RAM_RING_BYTES = 8 * 1024 * 1024;
+  const LOW_RAM_ARENA_BYTES = 8 * 1024 * 1024;
+  const isLowRamDevice = () => {
+    if (self.__webbloxLowRam === true) return true;
+    if (typeof location === 'object') {
+      const m = new URLSearchParams(location.search).get('st_mem');
+      if (m === 'critical' || m === 'constrained') return true;
+    }
+    return typeof navigator === 'object' && (
+      (navigator.deviceMemory !== undefined && navigator.deviceMemory <= 4)
+      || /\bCrOS\b/.test(navigator.userAgent || '')
+    );
+  };
   const ARENA_PADDING = 16384;
   const UBO_ALIGN = 256;
   const GRANULE_SHIFT = 8;
@@ -203,8 +216,11 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       this.presentFormat = navigator.gpu.getPreferredCanvasFormat();
       this.context.configure({ device, format: this.presentFormat, alphaMode: 'opaque', usage: GPUTextureUsage.RENDER_ATTACHMENT });
 
-      this.ring = device.createBuffer({ size: ARENA_BYTES + RING_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.ringCpu = new Uint8Array(RING_BYTES);
+      const lowRam = isLowRamDevice();
+      this.ringBytes = lowRam ? LOW_RAM_RING_BYTES : DEFAULT_RING_BYTES;
+      this.arenaBytes = lowRam ? LOW_RAM_ARENA_BYTES : DEFAULT_ARENA_BYTES;
+      this.ring = device.createBuffer({ size: this.arenaBytes + this.ringBytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.ringCpu = new Uint8Array(this.ringBytes);
       this.ringCursor = 0;
       this.ringFlushed = 0;
       this.ringEpoch = 1;
@@ -1462,7 +1478,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 
     flushRing() {
       if (this.ringCursor > this.ringFlushed) {
-        this.queue.writeBuffer(this.ring, ARENA_BYTES + this.ringFlushed, this.ringCpu, this.ringFlushed, this.ringCursor - this.ringFlushed);
+        this.queue.writeBuffer(this.ring, this.arenaBytes + this.ringFlushed, this.ringCpu, this.ringFlushed, this.ringCursor - this.ringFlushed);
         this.ringFlushed = this.ringCursor;
       }
       const dirty = this.arenaDirty;
@@ -1487,7 +1503,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       const free = this.arenaFree.get(slot);
       let base = -1;
       if (free && free.length) base = free.pop();
-      else if (this.arenaCursor + slot <= ARENA_BYTES) {
+      else if (this.arenaCursor + slot <= this.arenaBytes) {
         base = this.arenaCursor;
         this.arenaCursor += slot;
       }
@@ -1648,7 +1664,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     }
 
     drawClear(fb, index, value, depth, stencil = null) {
-      if (this.ringCursor + UBO_ALIGN > RING_BYTES) this.wrapRing();
+      if (this.ringCursor + UBO_ALIGN > this.ringBytes) this.wrapRing();
       const pass = this.ensurePass();
       const clearsStencil = stencil !== null && !!fb.depthEntry && fb.depthEntry.texture.hasStencil;
       const helper = this.clearHelper(fb, index, depth !== null, clearsStencil);
@@ -1660,7 +1676,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       pass.setPipeline(helper.pipeline);
       this.boundPipeline = null;
       this.boundGroup0 = null;
-      pass.setBindGroup(0, this.clearBindGroup(helper), [ARENA_BYTES + offset]);
+      pass.setBindGroup(0, this.clearBindGroup(helper), [this.arenaBytes + offset]);
       this.applyViewport(pass);
       pass.setViewport(0, 0, this.passSize[0], this.passSize[1], 0, 1);
       if (clearsStencil) {
@@ -1731,7 +1747,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 
     resolveUbo(binding, size) {
       const buffer = binding && binding.buffer;
-      if (!buffer || !buffer.cpu) return ARENA_BYTES + this.reserveRing(size);
+      if (!buffer || !buffer.cpu) return this.arenaBytes + this.reserveRing(size);
       const offset = binding.offset;
       if (buffer.arenaBase === undefined) this.attachArena(buffer);
       if (buffer.arenaBase >= 0 && !buffer.conflict && offset + size <= buffer.arenaSlot && offset % this.uboAlign === 0) {
@@ -1745,7 +1761,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         return buffer.arenaBase + offset;
       }
       if (binding.memoBuffer === buffer && binding.memoOffset === offset && binding.memoSeq === buffer.seq && binding.memoEpoch === this.ringEpoch && binding.memoSize >= size) return binding.memoRing;
-      const ring = ARENA_BYTES + this.copyUbo(buffer, offset, size);
+      const ring = this.arenaBytes + this.copyUbo(buffer, offset, size);
       binding.memoBuffer = buffer;
       binding.memoOffset = offset;
       binding.memoSeq = buffer.seq;
@@ -1766,8 +1782,8 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       const ring = this.reserveRing(Math.max(length, 16));
       this.ringCpu.set(buffer.cpu.subarray(offset, offset + length), ring);
       override.apply(new Float32Array(this.ringCpu.buffer, ring, length >> 2));
-      binding.fullbright = { cpu: buffer.cpu, offset, seq, epoch: this.ringEpoch, size, override, ring: ARENA_BYTES + ring };
-      return ARENA_BYTES + ring;
+      binding.fullbright = { cpu: buffer.cpu, offset, seq, epoch: this.ringEpoch, size, override, ring: this.arenaBytes + ring };
+      return this.arenaBytes + ring;
     }
 
     copyUbo(buffer, offset, size) {
@@ -2263,7 +2279,7 @@ struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         }
         return null;
       }
-      if (this.ringCursor + program.ringNeed > RING_BYTES) this.wrapRing();
+      if (this.ringCursor + program.ringNeed > this.ringBytes) this.wrapRing();
       const fb = this.currentFb();
       this.fbColorSlots(fb);
       if (window.__webgpuSkipTarget && window.__webgpuSkipTarget.test(fb.signature)) return null;
